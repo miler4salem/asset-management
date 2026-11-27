@@ -61,18 +61,17 @@ def database_health_check() -> JSONResponse:
                 cur.fetchone()
 
                 postgis_version: str | None = None
-                try:
-                    cur.execute("SELECT gis.PostGIS_Version();")
-                    row = cur.fetchone()
-                    if row:
-                        postgis_version = str(row[0])
-                except psycopg.Error:
-                    conn.rollback()
+                for query in (
+                    "SELECT extensions.PostGIS_Version();",
+                    "SELECT gis.PostGIS_Version();",
+                    "SELECT PostGIS_Version();",
+                ):
                     try:
-                        cur.execute("SELECT PostGIS_Version();")
+                        cur.execute(query)
                         row = cur.fetchone()
                         if row:
                             postgis_version = str(row[0])
+                            break
                     except psycopg.Error:
                         conn.rollback()
 
