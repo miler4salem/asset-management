@@ -21,3 +21,29 @@ def get_cors_origins() -> list[str]:
         if origin.strip()
     ]
     return list(dict.fromkeys(default_origins + extra_origins))
+
+
+def get_jwt_secret() -> str | None:
+    """Return the HS256 signing secret from JWT_SECRET, if configured."""
+    value = os.getenv("JWT_SECRET", "").strip()
+    return value or None
+
+
+def get_jwt_expire_minutes() -> int:
+    """Return access token lifetime in minutes, clamped between 5 and 10080."""
+    raw = os.getenv("JWT_EXPIRE_MINUTES", "480").strip()
+    try:
+        minutes = int(raw)
+    except ValueError:
+        minutes = 480
+    return max(5, min(minutes, 10080))
+
+
+def is_docs_enabled() -> bool:
+    """Return True only when interactive OpenAPI/Swagger endpoints are explicitly enabled."""
+    return os.getenv("ENABLE_DOCS", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )

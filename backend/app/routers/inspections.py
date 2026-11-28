@@ -2,12 +2,108 @@ from typing import Any
 from uuid import UUID
 
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
+from app.auth import CurrentUser, get_current_user, require_permission
 from app.db import get_db
-from app.schemas import InspectionListOut, InspectionOut
+from app.guardrails import MAX_INSPECTIONS, enforce_row_limit
+from app.schemas import (
+    AssetInspectionCreate,
+    InspectionCreate,
+    InspectionListOut,
+    InspectionOut,
+)
 
 router = APIRouter(tags=["Inspections"])
+
+
+def _create_inspection(
+    conn: psycopg.Connection,
+    asset_id: UUID,
+    payload: AssetInspectionCreate,
+    current_user: CurrentUser,
+) -> InspectionOut:
+    inspector_name = (payload.inspector_name or "").strip() or current_user.full_name
+
+    try:
+        with conn.cursor() as cur:
+            enforce_row_limit(cur, "inspections", MAX_INSPECTIONS, "inspections")
+            cur.execute(
+                "SELECT id, asset_tag, name FROM gis.assets WHERE id = %s;",
+                (asset_id,),
+            )
+            asset_row = cur.fetchone()
+            if asset_row is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Asset not found",
+                )
+
+            if payload.inspected_at is not None:
+                cur.execute(
+                    """
+                    INSERT INTO public.inspections (
+                        asset_id,
+                        inspector_name,
+                        condition_score,
+                        notes,
+                        inspected_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s)
+                    RETURNING
+                        id,
+                        asset_id,
+                        inspector_name,
+                        condition_score,
+                        notes,
+                        inspected_at,
+                        created_at;
+                    """,
+                    (
+                        asset_id,
+                        inspector_name,
+                        payload.condition_score,
+                        payload.notes,
+                        payload.inspected_at,
+                    ),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO public.inspections (
+                        asset_id,
+                        inspector_name,
+                        condition_score,
+                        notes
+                    )
+                    VALUES (%s, %s, %s, %s)
+                    RETURNING
+                        id,
+                        asset_id,
+                        inspector_name,
+                        condition_score,
+                        notes,
+                        inspected_at,
+                        created_at;
+                    """,
+                    (
+                        asset_id,
+                        inspector_name,
+                        payload.condition_score,
+                        payload.notes,
+                    ),
+                )
+            inserted = cur.fetchone()
+        conn.commit()
+    except HTTPException:
+        conn.rollback()
+        raise
+
+    return InspectionOut(
+        **inserted,
+        asset_tag=asset_row["asset_tag"],
+        asset_name=asset_row["name"],
+    )
 
 
 @router.get("/api/inspections", response_model=InspectionListOut)
@@ -18,6 +114,7 @@ def list_inspections(
     inspector: str | None = Query(None, description="Case-insensitive inspector name search"),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    _current_user: CurrentUser = Depends(get_current_user),
     conn: psycopg.Connection = Depends(get_db),
 ) -> InspectionListOut:
     """Return a paginated, filterable inspection log joined with asset metadata."""
@@ -84,6 +181,7 @@ def list_inspections(
 @router.get("/api/assets/{asset_id}/inspections", response_model=list[InspectionOut])
 def list_asset_inspections(
     asset_id: UUID,
+    _current_user: CurrentUser = Depends(get_current_user),
     conn: psycopg.Connection = Depends(get_db),
 ) -> list[InspectionOut]:
     """Return full inspection history for a single asset."""
@@ -125,3 +223,58 @@ def list_asset_inspections(
         )
         for row in rows
     ]
+
+
+@router.post(
+    "/api/inspections",
+    response_model=InspectionOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_inspection(
+    payload: InspectionCreate,
+    current_user: CurrentUser = Depends(require_permission("inspections:create")),
+    conn: psycopg.Connection = Depends(get_db),
+) -> InspectionOut:
+    """Log a new inspection and let PostgreSQL triggers sync the asset condition score."""
+    return _create_inspection(conn, payload.asset_id, payload, current_user)
+
+
+@router.post(
+    "/api/assets/{asset_id}/inspections",
+    response_model=InspectionOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_asset_inspection(
+    asset_id: UUID,
+    payload: AssetInspectionCreate,
+    current_user: CurrentUser = Depends(require_permission("inspections:create")),
+    conn: psycopg.Connection = Depends(get_db),
+) -> InspectionOut:
+    """Log a new inspection for a specific asset."""
+    return _create_inspection(conn, asset_id, payload, current_user)
+
+
+@router.delete(
+    "/api/inspections/{inspection_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_inspection(
+    inspection_id: UUID,
+    _current_user: CurrentUser = Depends(require_permission("inspections:create")),
+    conn: psycopg.Connection = Depends(get_db),
+) -> Response:
+    """Delete an inspection record (recomputing asset condition score via trigger)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM public.inspections WHERE id = %s RETURNING id;",
+            (inspection_id,),
+        )
+        deleted = cur.fetchone()
+    if deleted is None:
+        conn.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Inspection not found",
+        )
+    conn.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

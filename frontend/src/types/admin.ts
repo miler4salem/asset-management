@@ -104,12 +104,19 @@ export interface RoleInput {
   permissions: PermissionKey[];
 }
 
+export interface UserRoleSummary {
+  id: string;
+  code: string;
+  name: string;
+}
+
 export interface User {
   id: string;
   full_name: string;
   email: string;
   is_active: boolean;
   role_ids: string[];
+  roles?: UserRoleSummary[];
   created_at: string;
   updated_at: string;
 }
@@ -119,6 +126,24 @@ export interface UserInput {
   email: string;
   is_active: boolean;
   role_ids: string[];
+  password?: string;
+}
+
+export interface AuthUser {
+  id: string;
+  full_name: string;
+  email: string;
+  is_active: boolean;
+  role_ids: string[];
+  roles: UserRoleSummary[];
+  permissions: PermissionKey[];
+}
+
+export interface LoginResponse {
+  access_token: string;
+  token_type: "bearer";
+  expires_in: number;
+  user: AuthUser;
 }
 
 export type ApiConnectionStatus = "checking" | "online" | "offline";

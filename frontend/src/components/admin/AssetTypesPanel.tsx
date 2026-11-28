@@ -6,6 +6,7 @@ import { AssetTypeModal } from "./AssetTypeModal";
 interface AssetTypesPanelProps {
   assetTypes: AssetType[];
   loading: boolean;
+  canManageAssetTypes?: boolean;
   onCreate: (input: AssetTypeInput) => Promise<void>;
   onUpdate: (id: string, input: AssetTypeInput) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
@@ -14,6 +15,7 @@ interface AssetTypesPanelProps {
 export function AssetTypesPanel({
   assetTypes,
   loading,
+  canManageAssetTypes = true,
   onCreate,
   onUpdate,
   onDelete,
@@ -98,14 +100,20 @@ export function AssetTypesPanel({
             Create, edit, archive, or remove Supervisor-defined asset schemas.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-slate-800"
-        >
-          <Plus className="h-4 w-4" />
-          New Asset Type
-        </button>
+        {canManageAssetTypes ? (
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" />
+            New Asset Type
+          </button>
+        ) : (
+          <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-600">
+            Read-only
+          </span>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/60 px-6 py-3">
@@ -148,7 +156,9 @@ export function AssetTypesPanel({
                 <th className="px-4 py-3">Custom Fields</th>
                 <th className="px-4 py-3 text-right">Assets</th>
                 <th className="px-4 py-3">Status</th>
-                <th className="px-6 py-3 text-right">Actions</th>
+                {canManageAssetTypes && (
+                  <th className="px-6 py-3 text-right">Actions</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -216,49 +226,51 @@ export function AssetTypesPanel({
                         {item.is_active ? "Active" : "Archived"}
                       </span>
                     </td>
-                    <td className="px-6 py-4">
-                      <div className="flex items-center justify-end gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(item)}
-                          disabled={isBusy}
-                          title="Edit asset type"
-                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleArchive(item)}
-                          disabled={isBusy}
-                          title={item.is_active ? "Archive type" : "Restore type"}
-                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                        >
-                          {item.is_active ? (
-                            <Archive className="h-4 w-4" />
-                          ) : (
-                            <ArchiveRestore className="h-4 w-4" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDelete(item)}
-                          disabled={deleteDisabled}
-                          title={
-                            item.asset_count > 0
-                              ? `Cannot delete while ${item.asset_count} asset(s) use this type`
-                              : "Delete asset type"
-                          }
-                          className={`rounded-lg p-1.5 ${
-                            deleteDisabled
-                              ? "cursor-not-allowed text-slate-300"
-                              : "text-slate-500 hover:bg-rose-50 hover:text-rose-600"
-                          }`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </td>
+                    {canManageAssetTypes && (
+                      <td className="px-6 py-4">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            disabled={isBusy}
+                            title="Edit asset type"
+                            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleArchive(item)}
+                            disabled={isBusy}
+                            title={item.is_active ? "Archive type" : "Restore type"}
+                            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                          >
+                            {item.is_active ? (
+                              <Archive className="h-4 w-4" />
+                            ) : (
+                              <ArchiveRestore className="h-4 w-4" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item)}
+                            disabled={deleteDisabled}
+                            title={
+                              item.asset_count > 0
+                                ? `Cannot delete while ${item.asset_count} asset(s) use this type`
+                                : "Delete asset type"
+                            }
+                            className={`rounded-lg p-1.5 ${
+                              deleteDisabled
+                                ? "cursor-not-allowed text-slate-300"
+                                : "text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                            }`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 );
               })}

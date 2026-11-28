@@ -16,8 +16,16 @@ import {
   updateRole,
   updateUser,
 } from "./api/admin";
-import { checkApiHealth } from "./api/client";
+import { fetchCurrentUser } from "./api/auth";
+import {
+  checkApiHealth,
+  clearAuthToken,
+  getAuthToken,
+  setAuthToken,
+  setUnauthorizedHandler,
+} from "./api/client";
 import { AppHeader, type TopView } from "./components/AppHeader";
+import { LoginScreen } from "./components/LoginScreen";
 import { MapPlaceholder } from "./components/MapPlaceholder";
 import { AdminLayout, type AdminSection } from "./components/admin/AdminLayout";
 import { AssetTypesPanel } from "./components/admin/AssetTypesPanel";
@@ -27,7 +35,9 @@ import type {
   ApiHealthState,
   AssetType,
   AssetTypeInput,
+  AuthUser,
   DataSourceMode,
+  LoginResponse,
   Role,
   RoleInput,
   User,
@@ -40,13 +50,26 @@ interface ToastMessage {
   text: string;
 }
 
+function hasAnyAdminPermission(user: AuthUser): boolean {
+  return (
+    user.permissions.includes("asset_types:manage") ||
+    user.permissions.includes("users:manage") ||
+    user.permissions.includes("roles:manage")
+  );
+}
+
 export function App() {
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [checkingSession, setCheckingSession] = useState<boolean>(() =>
+    Boolean(getAuthToken()),
+  );
+
   const [activeView, setActiveView] = useState<TopView>("admin");
   const [activeSection, setActiveSection] =
     useState<AdminSection>("asset-types");
 
   const [health, setHealth] = useState<ApiHealthState>({ status: "checking" });
-  const [loadingData, setLoadingData] = useState(true);
+  const [loadingData, setLoadingData] = useState(false);
 
   const [assetTypes, setAssetTypes] = useState<AssetType[]>([]);
   const [assetTypesMode, setAssetTypesMode] = useState<DataSourceMode>("live");
@@ -67,6 +90,22 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  const clearSessionState = useCallback(() => {
+    clearAuthToken();
+    setAuthUser(null);
+    setAssetTypes([]);
+    setRoles([]);
+    setUsers([]);
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      clearSessionState();
+      notify("error", "Session expired. Please sign in again.");
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [clearSessionState, notify]);
+
   const runHealthCheck = useCallback(async () => {
     setHealth({ status: "checking" });
     try {
@@ -85,29 +124,93 @@ export function App() {
     }
   }, []);
 
-  const loadAllData = useCallback(async () => {
-    setLoadingData(true);
-    try {
-      const [typesResult, rolesResult, usersResult] = await Promise.all([
-        fetchAssetTypes(),
-        fetchRoles(),
-        fetchUsers(),
-      ]);
-      setAssetTypes(typesResult.items);
-      setAssetTypesMode(typesResult.mode);
-      setRoles(rolesResult.items);
-      setRolesMode(rolesResult.mode);
-      setUsers(usersResult.items);
-      setUsersMode(usersResult.mode);
-    } finally {
-      setLoadingData(false);
-    }
-  }, []);
+  const loadPermittedData = useCallback(
+    async (user: AuthUser) => {
+      const canManageUsers = user.permissions.includes("users:manage");
+      const canReadRoles =
+        user.permissions.includes("roles:manage") || canManageUsers;
+
+      setLoadingData(true);
+      try {
+        const [typesResult, rolesResult, usersResult] = await Promise.all([
+          fetchAssetTypes(),
+          canReadRoles
+            ? fetchRoles()
+            : Promise.resolve({ items: [] as Role[], mode: "live" as const }),
+          canManageUsers
+            ? fetchUsers()
+            : Promise.resolve({ items: [] as User[], mode: "live" as const }),
+        ]);
+        setAssetTypes(typesResult.items);
+        setAssetTypesMode(typesResult.mode);
+        setRoles(rolesResult.items);
+        setRolesMode(rolesResult.mode);
+        setUsers(usersResult.items);
+        setUsersMode(usersResult.mode);
+      } catch (error) {
+        notify(
+          "error",
+          error instanceof Error ? error.message : "Could not load workspace data.",
+        );
+      } finally {
+        setLoadingData(false);
+      }
+    },
+    [notify],
+  );
+
+  const applyAuthenticatedUser = useCallback(
+    async (user: AuthUser) => {
+      setAuthUser(user);
+      setActiveView(hasAnyAdminPermission(user) ? "admin" : "map");
+      setActiveSection("asset-types");
+      await loadPermittedData(user);
+    },
+    [loadPermittedData],
+  );
 
   useEffect(() => {
     void runHealthCheck();
-    void loadAllData();
-  }, [runHealthCheck, loadAllData]);
+
+    const token = getAuthToken();
+    if (!token) {
+      setCheckingSession(false);
+      return;
+    }
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const me = await fetchCurrentUser();
+        if (!cancelled) {
+          await applyAuthenticatedUser(me);
+        }
+      } catch {
+        if (!cancelled) {
+          clearSessionState();
+        }
+      } finally {
+        if (!cancelled) {
+          setCheckingSession(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [runHealthCheck, applyAuthenticatedUser, clearSessionState]);
+
+  const handleLoginSuccess = async (response: LoginResponse) => {
+    setAuthToken(response.access_token);
+    await applyAuthenticatedUser(response.user);
+    notify("success", `Signed in as ${response.user.full_name}.`);
+  };
+
+  const handleSignOut = () => {
+    clearSessionState();
+    notify("success", "Signed out.");
+  };
 
   const handleCreateAssetType = async (input: AssetTypeInput) => {
     const { item, mode } = await createAssetType(input);
@@ -230,22 +333,77 @@ export function App() {
   };
 
   const handleResetSandbox = async () => {
+    if (!authUser) return;
     if (
       !window.confirm(
-        "Clear local browser cache and reload Asset Types, Users, and Roles from the live API?",
+        "Clear local browser cache and reload permitted data from the live API?",
       )
     ) {
       return;
     }
-    const fresh = await resetAdminSandbox();
-    setAssetTypes(fresh.assetTypes);
-    setAssetTypesMode(fresh.assetTypesMode);
-    setRoles(fresh.roles);
-    setRolesMode(fresh.rolesMode);
-    setUsers(fresh.users);
-    setUsersMode(fresh.usersMode);
+
+    const canManageUsers = authUser.permissions.includes("users:manage");
+    const canReadRoles =
+      authUser.permissions.includes("roles:manage") || canManageUsers;
+
+    if (canManageUsers && canReadRoles) {
+      const fresh = await resetAdminSandbox();
+      setAssetTypes(fresh.assetTypes);
+      setAssetTypesMode(fresh.assetTypesMode);
+      setRoles(fresh.roles);
+      setRolesMode(fresh.rolesMode);
+      setUsers(fresh.users);
+      setUsersMode(fresh.usersMode);
+    } else {
+      window.localStorage.clear();
+      await loadPermittedData(authUser);
+    }
     notify("success", "Reloaded admin data from API / reset local cache.");
   };
+
+  if (checkingSession) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
+        <div className="rounded-xl border border-slate-200 bg-white px-6 py-4 text-sm text-slate-600 shadow-sm">
+          Restoring authenticated session...
+        </div>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <>
+        <LoginScreen
+          health={health}
+          onRetryHealth={() => void runHealthCheck()}
+          onSuccess={(res) => void handleLoginSuccess(res)}
+        />
+        {toast && (
+          <div className="fixed right-5 bottom-5 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-lg">
+            {toast.kind === "success" ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            ) : (
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
+            )}
+            <span className="text-slate-800">{toast.text}</span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              className="ml-1 rounded p-0.5 text-slate-400 hover:text-slate-600"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  const canManageAssetTypes =
+    authUser.permissions.includes("asset_types:manage");
+  const canManageUsers = authUser.permissions.includes("users:manage");
+  const canManageRoles = authUser.permissions.includes("roles:manage");
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -254,6 +412,8 @@ export function App() {
         onChangeView={setActiveView}
         health={health}
         onRetryHealth={() => void runHealthCheck()}
+        currentUser={authUser}
+        onSignOut={handleSignOut}
       />
 
       {activeView === "map" ? (
@@ -275,23 +435,30 @@ export function App() {
             users: usersMode,
             roles: rolesMode,
           }}
+          permissions={{
+            canManageAssetTypes,
+            canManageUsers,
+            canManageRoles,
+          }}
           onResetSandbox={() => void handleResetSandbox()}
         >
           {activeSection === "asset-types" && (
             <AssetTypesPanel
               assetTypes={assetTypes}
               loading={loadingData}
+              canManageAssetTypes={canManageAssetTypes}
               onCreate={handleCreateAssetType}
               onUpdate={handleUpdateAssetType}
               onDelete={handleDeleteAssetType}
             />
           )}
 
-          {activeSection === "users" && (
+          {activeSection === "users" && canManageUsers && (
             <UsersPanel
               users={users}
               roles={roles}
               loading={loadingData}
+              canManageUsers={canManageUsers}
               onCreateUser={handleCreateUser}
               onUpdateUser={handleUpdateUser}
               onAssignRoles={handleAssignRoles}
@@ -299,11 +466,12 @@ export function App() {
             />
           )}
 
-          {activeSection === "roles" && (
+          {activeSection === "roles" && (canManageRoles || canManageUsers) && (
             <RolesPanel
               roles={roles}
               users={users}
               loading={loadingData}
+              canManageRoles={canManageRoles}
               onCreateRole={handleCreateRole}
               onUpdateRole={handleUpdateRole}
               onDeleteRole={handleDeleteRole}

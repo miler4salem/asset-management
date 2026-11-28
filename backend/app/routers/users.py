@@ -4,7 +4,9 @@ from uuid import UUID
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
+from app.auth import CurrentUser, hash_password, require_permission
 from app.db import get_db
+from app.guardrails import MAX_USERS, enforce_row_limit
 from app.schemas import UserCreate, UserOut, UserRoleAssignment, UserUpdate
 
 router = APIRouter(prefix="/api/users", tags=["Users"])
@@ -85,6 +87,7 @@ def list_users(
     include_inactive: bool = Query(True, description="Include inactive user accounts"),
     role_id: UUID | None = Query(None, description="Filter to users holding this role UUID"),
     search: str | None = Query(None, description="Search by name or email"),
+    _current_user: CurrentUser = Depends(require_permission("users:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> list[UserOut]:
     """List users along with all assigned roles."""
@@ -124,6 +127,7 @@ def list_users(
 @router.get("/{user_id}", response_model=UserOut)
 def get_user(
     user_id: UUID,
+    _current_user: CurrentUser = Depends(require_permission("users:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> UserOut:
     """Return a single user and their assigned roles."""
@@ -133,18 +137,21 @@ def get_user(
 @router.post("", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 def create_user(
     payload: UserCreate,
+    _current_user: CurrentUser = Depends(require_permission("users:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> UserOut:
     """Create a user account and assign initial roles."""
+    pw_hash = hash_password(payload.password) if payload.password else None
     try:
         with conn.cursor() as cur:
+            enforce_row_limit(cur, "users", MAX_USERS, "users")
             cur.execute(
                 """
-                INSERT INTO public.users (full_name, email, is_active)
-                VALUES (%s, %s, %s)
+                INSERT INTO public.users (full_name, email, is_active, password_hash)
+                VALUES (%s, %s, %s, %s)
                 RETURNING id;
                 """,
-                (payload.full_name, payload.email, payload.is_active),
+                (payload.full_name, payload.email, payload.is_active, pw_hash),
             )
             inserted = cur.fetchone()
             user_id = inserted["id"]
@@ -167,6 +174,7 @@ def create_user(
 def update_user(
     user_id: UUID,
     payload: UserUpdate,
+    _current_user: CurrentUser = Depends(require_permission("users:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> UserOut:
     """Update user profile fields and optionally replace their assigned roles."""
@@ -186,6 +194,10 @@ def update_user(
     if "is_active" in payload.model_fields_set and payload.is_active is not None:
         assignments.append("is_active = %s")
         params.append(payload.is_active)
+
+    if "password" in payload.model_fields_set and payload.password is not None:
+        assignments.append("password_hash = %s")
+        params.append(hash_password(payload.password))
 
     roles_updated = (
         "role_ids" in payload.model_fields_set and payload.role_ids is not None
@@ -227,6 +239,7 @@ def update_user(
 def assign_user_roles(
     user_id: UUID,
     payload: UserRoleAssignment,
+    _current_user: CurrentUser = Depends(require_permission("users:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> UserOut:
     """Replace the set of roles assigned to a user."""
@@ -250,9 +263,15 @@ def assign_user_roles(
 @router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_user(
     user_id: UUID,
+    current_user: CurrentUser = Depends(require_permission("users:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> Response:
     """Delete a user account (cascading their user_roles rows)."""
+    if user_id == current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot delete your own active account",
+        )
     with conn.cursor() as cur:
         cur.execute(
             "DELETE FROM public.users WHERE id = %s RETURNING id;",

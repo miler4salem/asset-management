@@ -44,14 +44,15 @@ Every hosting and mapping choice in this project must stay within **no-credit-ca
 
 ## 2. Authentication, RBAC & Public Demo Protection Stance
 
-* **v0 Stance — Open Portfolio Demo Mode with Role Switcher (Current):**
-  * There is **no login wall or JWT requirement** in v0 so portfolio visitors can explore the app immediately.
-  * RBAC (`public.users`, `public.roles` with 7 `can_*` boolean flags, and `public.user_roles`) is modeled in PostgreSQL and editable in the Admin Console.
-  * Upcoming Map, Inspection, and Work-Order views should use an **"Active Demo User / Role" selector** in the UI header (switching between *System Administrator*, *GIS Supervisor*, *Field Inspector*, and *Read-Only Viewer*) to gate UI actions dynamically and optionally pass the selected demo user on inspection/work-order writes.
-* **Optional v1 Path — Real Authentication (\$0 Spark Tier):**
-  * If real login is enabled later, use **Firebase Auth** (Spark free tier) on the frontend and verify Firebase ID tokens in FastAPI, matching authenticated emails to `public.users.email`.
-* **Public API Write Guardrails (Required Next for Unauthenticated Endpoints):**
-  * Because the Render API URL is public while v0 runs without authentication, upcoming backend hardening should add **payload size / string-length bounds** in Pydantic (including caps on `field_schema` length and `attributes` JSONB size) and **row-count ceilings** per table (e.g., max ~500 assets, ~50 asset types/users/roles) so automated bots cannot fill Neon's `1 GB` storage cap.
+* **v0 Stance — First-Party JWT Auth + Server-Side RBAC (Current):**
+  * All `/api/*` endpoints (except `POST /api/auth/login`) require a signed **HS256 Bearer JWT** verified against `JWT_SECRET` and live `public.users` + `public.roles` permissions on every request.
+  * Passwords are stored in `public.users.password_hash` as salted PBKDF2-HMAC-SHA256 (`pbkdf2_sha256$200000$<salt>$<dk>`) using Python stdlib (`hashlib.pbkdf2_hmac` + `hmac.compare_digest`), with zero external crypto dependencies.
+  * Interactive OpenAPI/Swagger (`/docs`, `/redoc`, `/openapi.json`) is **disabled by default** (`ENABLE_DOCS=false`) and only exposed when `ENABLE_DOCS=true`.
+  * Frontend sign-in (`LoginScreen.tsx`) supports optional quick-fill demo account buttons toggled via `VITE_ENABLE_DEMO_LOGIN=true` (`Alex Morgan` Admin, `Jordan Lee` Supervisor, `Taylor Brooks` Inspector, `Casey Park` Viewer).
+* **Optional v1 Path — External SSO / Firebase Auth (\$0 Spark Tier):**
+  * If external SSO is added later, use **Firebase Auth** (Spark free tier) on the frontend and verify Firebase ID tokens in FastAPI, matching authenticated emails to `public.users.email`.
+* **API Write Guardrails (Active):**
+  * [`backend/app/schemas.py`](backend/app/schemas.py) and [`backend/app/guardrails.py`](backend/app/guardrails.py) enforce string-length caps, serialized JSONB size limits (`8192` bytes for `field_schema` / `attributes`), and per-table row-count ceilings (`50` asset types/users, `30` roles, `500` assets, `2000` inspections, `1000` work orders) so Neon's `1 GB` storage cap cannot be exhausted.
 
 ---
 
@@ -64,11 +65,15 @@ Keep this checklist updated when running SQL in Neon or changing deployment vari
   * `[x]` [`sql/02_triggers.sql`](sql/02_triggers.sql) — Executed on Neon (`updated_at` and condition-score sync triggers active).
   * `[x]` [`sql/03_seed.sql`](sql/03_seed.sql) — Executed on Neon (Roanoke asset types, 24 assets, 30 inspections, and 12 work orders seeded).
   * `[x]` [`sql/04_users_roles.sql`](sql/04_users_roles.sql) — Executed on Neon (`roles`, `users`, `user_roles`, and default RBAC records seeded).
+  * `[x]` [`sql/05_auth.sql`](sql/05_auth.sql) — Executed on Neon (adds `public.users.password_hash`, seeds Viewer user `casey.park@roanoke-gis.demo`, and sets PBKDF2 hashes on the 4 demo accounts).
 * **Render Environment Variables:**
   * `DATABASE_URL`: Configured (Neon pooled `-pooler` connection string).
+  * `JWT_SECRET`: Configured on Render.
+  * `JWT_EXPIRE_MINUTES`: Optional (defaults to `480` minutes, clamped `5`–`10080`).
+  * `ENABLE_DOCS`: Optional (defaults to `false`; set `true` only temporarily when testing `/docs`).
   * `CORS_ORIGINS`: Currently unset on Render; [`backend/app/config.py`](backend/app/config.py) automatically allows `http://localhost:5173` and `http://127.0.0.1:5173`. Add `https://<project>.web.app,https://<project>.firebaseapp.com` on Render once Firebase Hosting is provisioned.
 * **Frontend Environment Files:**
-  * `frontend/.env.local` exists locally (gitignored) with `VITE_API_BASE_URL=https://asset-management-api-u5ij.onrender.com`.
+  * `frontend/.env.local` exists locally (gitignored) with `VITE_API_BASE_URL=https://asset-management-api-u5ij.onrender.com` (optionally add `VITE_ENABLE_DEMO_LOGIN=true` to show quick-fill demo buttons on the sign-in screen).
   * Before enabling GitHub Actions deploys to Firebase Hosting, configure `VITE_API_BASE_URL` in **GitHub Repository Settings → Secrets and variables → Actions**.
 
 ---
@@ -80,43 +85,48 @@ asset-management/
 ├── backend/
 │   ├── requirements.txt             # FastAPI, Uvicorn, psycopg v3, Pydantic v2
 │   └── app/
-│       ├── main.py                  # FastAPI entrypoint, CORS, /health & /health/db
-│       ├── config.py                # DATABASE_URL & CORS_ORIGINS configuration
+│       ├── main.py                  # FastAPI entrypoint, CORS, doc toggle, /health & /health/db
+│       ├── config.py                # DATABASE_URL, CORS_ORIGINS, JWT & ENABLE_DOCS config
 │       ├── db.py                    # Per-request psycopg connection via Neon pooler
-│       ├── schemas.py               # Pydantic v2 request/response models
+│       ├── auth.py                  # PBKDF2-SHA256 hashing, HS256 JWT & RBAC dependencies
+│       ├── guardrails.py            # JSONB byte caps & table row-count ceilings
+│       ├── schemas.py               # Pydantic v2 models & payload length bounds
 │       └── routers/
+│           ├── auth.py              # POST /api/auth/login & GET /api/auth/me
 │           ├── asset_types.py       # Full CRUD for Supervisor-defined asset types
 │           ├── assets.py            # Spatial queries, CSV/GeoJSON export & asset CRUD
-│           ├── inspections.py       # Inspection log & per-asset history (GET)
-│           ├── work_orders.py       # Filterable work orders & overdue tracking (GET)
+│           ├── inspections.py       # Inspection log, per-asset history & POST/DELETE
+│           ├── work_orders.py       # Filterable work orders & POST/PATCH/DELETE
 │           ├── roles.py             # Full CRUD for flat permission roles
-│           ├── users.py             # Full CRUD for users & multi-role assignment
+│           ├── users.py             # Full CRUD for users, password updates & role assignment
 │           └── metrics.py           # KPI summary aggregations (GET)
 ├── frontend/
 │   ├── package.json                 # React 19, TypeScript, Vite 6, Tailwind v4, Lucide
 │   ├── vite.config.ts               # Vite + Tailwind v4 plugin config
-│   ├── .env.example                 # Template for VITE_API_BASE_URL
+│   ├── .env.example                 # Template for VITE_API_BASE_URL & VITE_ENABLE_DEMO_LOGIN
 │   └── src/
 │       ├── config/map.ts            # Roanoke, VA default viewport & OSM US TileJSON URL
-│       ├── types/admin.ts           # TypeScript interfaces for Asset Types, Users & Roles
-│       ├── api/                     # Typed fetch wrapper + live API / localStorage fallback
+│       ├── types/admin.ts           # TypeScript interfaces for Auth, Asset Types, Users & Roles
+│       ├── api/                     # Typed fetch wrapper (Bearer JWT), auth & admin APIs
 │       └── components/
-│           ├── AppHeader.tsx        # Navigation & Render /health cold-start status pill
+│           ├── AppHeader.tsx        # Navigation, signed-in user badge, Sign Out & /health pill
+│           ├── LoginScreen.tsx      # Email/password login + optional demo account quick-fill
 │           ├── MapPlaceholder.tsx   # Preview stub for upcoming MapLibre GL JS view
-│           └── admin/               # AssetTypesPanel, UsersPanel, RolesPanel & modals
+│           └── admin/               # RBAC-gated AssetTypesPanel, UsersPanel, RolesPanel
 ├── sql/
 │   ├── 01_schema.sql                # 3-schema PostGIS DDL (extensions, gis, public)
 │   ├── 02_triggers.sql              # updated_at & inspection-to-asset condition sync triggers
 │   ├── 03_seed.sql                  # Idempotent Roanoke, VA synthetic dataset
-│   └── 04_users_roles.sql           # Flat roles table, users, user_roles & RBAC seed
+│   ├── 04_users_roles.sql           # Flat roles table, users, user_roles & RBAC seed
+│   └── 05_auth.sql                  # Adds password_hash & seeds Viewer + demo hashes
 ├── README.md                        # Concise public-facing repository overview
 └── gemini.md                        # Agent context, guardrails & engineering log
 ```
 
 ### Summary of Completed Features
-* **PostGIS Database & Triggers:** 3-schema layout (`extensions`, `gis`, `public`), GIST/GIN/B-tree indexes, `trg_inspections_sync_condition` keeping `gis.assets.condition_score` synced to the latest inspection, Roanoke sample seed data (4 asset types, 24 point assets, 30 inspections, 12 work orders), and RBAC tables (`roles`, `users`, `user_roles`).
-* **FastAPI REST API:** Deployed on Render (`uvicorn app.main:app --host 0.0.0.0 --port $PORT`, Root Directory `backend`) with spatial `bbox` GeoJSON, meter-radius `ST_DWithin` search, streaming CSV/GeoJSON export, KPI summary metrics, and full `GET`/`POST`/`PATCH`/`DELETE` CRUD for Asset Types, Assets, Roles, and Users (including `PUT /api/users/{id}/roles`).
-* **React + TypeScript Admin Console:** Built first ahead of the map view—supports creating/editing/archiving/deleting Asset Types (with hex color picker and dynamic `field_schema` builder), managing Users, assigning multiple Roles per user, and configuring Roles with 7 permission checkboxes, backed by live FastAPI calls with automatic `localStorage` fallback.
+* **PostGIS Database & Triggers:** 3-schema layout (`extensions`, `gis`, `public`), GIST/GIN/B-tree indexes, `trg_inspections_sync_condition` keeping `gis.assets.condition_score` synced to the latest inspection, Roanoke sample seed data (4 asset types, 24 point assets, 30 inspections, 12 work orders), and RBAC tables (`roles`, `users`, `user_roles`, `password_hash`).
+* **FastAPI REST API & Auth:** Deployed on Render (`uvicorn app.main:app --host 0.0.0.0 --port $PORT`, Root Directory `backend`) with HS256 Bearer JWT auth (`POST /api/auth/login`, `GET /api/auth/me`), server-side RBAC on all `/api/*` routes, `/docs` disabled by default (`ENABLE_DOCS`), write guardrails (size/row caps), spatial `bbox` GeoJSON, meter-radius `ST_DWithin` search, streaming CSV/GeoJSON export, KPI summary metrics, and full CRUD across Asset Types, Assets, Inspections, Work Orders, Roles, and Users.
+* **React + TypeScript Auth & Admin Console:** Email/password login screen (with optional `VITE_ENABLE_DEMO_LOGIN` quick-fill), Bearer token session handling, RBAC-gated Admin Console supporting Asset Types, Users (with optional password management & multi-role assignment), and Roles with 7 permission checkboxes.
 
 ---
 
@@ -162,17 +172,18 @@ asset-management/
 * **`public`:** `public.inspections`, `public.work_orders`, `public.roles` (7 `can_*` boolean columns), `public.users`, and `public.user_roles`.
 
 ### FastAPI Endpoints
-| Category | Method & Path | Description |
-| :--- | :--- | :--- |
-| **System** | `GET /`, `GET /health`, `GET /health/db` | Service metadata, lightweight Render wake/health check, and Neon + PostGIS check |
-| **Asset Types** | `GET`, `POST /api/asset-types` · `GET`, `PATCH`, `DELETE /api/asset-types/{id}` | List with live asset counts, create, update/archive, or delete unused types |
-| **Assets (Spatial)** | `GET /api/assets/geojson` · `GET /api/assets/nearby` · `GET /api/assets/export` | Viewport `bbox` GeoJSON, meter-radius search (`ST_DWithin`), and CSV/GeoJSON downloads |
-| **Assets (CRUD)** | `GET`, `POST /api/assets` · `GET`, `PATCH`, `DELETE /api/assets/{id}` | Paginated list, detail (with schema, inspections & work orders), create, update/move, delete |
-| **Inspections** | `GET /api/inspections` · `GET /api/assets/{asset_id}/inspections` | Global filterable inspection log and per-asset inspection history |
-| **Work Orders** | `GET /api/work-orders` · `GET /api/work-orders/{id}` | Filterable work orders (`status`, `priority`, `asset_id`, `overdue`) |
-| **Roles** | `GET`, `POST /api/roles` · `GET`, `PATCH`, `DELETE /api/roles/{id}` | Full CRUD for flat permission roles (protects system & assigned roles) |
-| **Users** | `GET`, `POST /api/users` · `GET`, `PATCH`, `DELETE /api/users/{id}` · `PUT /api/users/{id}/roles` | Full user CRUD and atomic multi-role assignment |
-| **Metrics** | `GET /api/metrics/summary` | Aggregate counts by status, condition score, asset type, and open work orders |
+| Category | Method & Path | Auth / Permission | Description |
+| :--- | :--- | :--- | :--- |
+| **System** | `GET /`, `GET /health`, `GET /health/db` | Public | Service metadata, lightweight Render wake/health check, and Neon + PostGIS check |
+| **Auth** | `POST /api/auth/login` · `GET /api/auth/me` | Public (`login`) · JWT (`me`) | Email/password login returning HS256 Bearer JWT and active user RBAC profile |
+| **Asset Types** | `GET`, `POST /api/asset-types` · `GET`, `PATCH`, `DELETE /api/asset-types/{id}` | JWT (`GET`) · `asset_types:manage` | List with live asset counts, create, update/archive, or delete unused types |
+| **Assets (Spatial)** | `GET /api/assets/geojson` · `GET /api/assets/nearby` · `GET /api/assets/export` | JWT (`geojson`/`nearby`) · `data:export` | Viewport `bbox` GeoJSON, meter-radius search (`ST_DWithin`), and CSV/GeoJSON downloads |
+| **Assets (CRUD)** | `GET`, `POST /api/assets` · `GET`, `PATCH`, `DELETE /api/assets/{id}` | JWT (`GET`) · `assets:write` | Paginated list, detail (with schema, inspections & work orders), create, update/move, delete |
+| **Inspections** | `GET`, `POST /api/inspections` · `GET`, `POST /api/assets/{asset_id}/inspections` · `DELETE /api/inspections/{id}` | JWT (`GET`) · `inspections:create` | Filterable inspection log, per-asset history, logging & deletion (syncs condition via trigger) |
+| **Work Orders** | `GET`, `POST /api/work-orders` · `GET`, `PATCH`, `DELETE /api/work-orders/{id}` | JWT (`GET`) · `work_orders:manage` | Filterable work orders (`status`, `priority`, `asset_id`, `overdue`) and full lifecycle CRUD |
+| **Roles** | `GET`, `POST /api/roles` · `GET`, `PATCH`, `DELETE /api/roles/{id}` | `roles:manage` or `users:manage` (`GET`) · `roles:manage` | Full CRUD for flat permission roles (protects system & assigned roles) |
+| **Users** | `GET`, `POST /api/users` · `GET`, `PATCH`, `DELETE /api/users/{id}` · `PUT /api/users/{id}/roles` | `users:manage` | Full user CRUD (with password updates) and atomic multi-role assignment |
+| **Metrics** | `GET /api/metrics/summary` | JWT | Aggregate counts by status, condition score, asset type, and open work orders |
 
 ---
 
@@ -196,6 +207,6 @@ npm.cmd run dev     # Starts Vite on http://localhost:5173
 
 ## 9. Remaining Roadmap
 
-1. **Public Demo Write Guardrails + Inspection & Work-Order Mutations:** Add payload-size and table row-count caps on public write endpoints, plus `POST` / `PATCH` endpoints for logging inspections and creating/updating work orders.
-2. **MapLibre GL JS Roanoke Map View:** Replace `MapPlaceholder` with an interactive MapLibre vector map using a local OpenMapTiles Style JSON (`openmaptiles.json` + free public glyphs/sprites), rendering `/api/assets/geojson` points with click-to-inspect drawers, click-to-place asset creation, and an Active Demo User/Role switcher.
+1. **Verify Live Auth & API on Render:** Confirm Render deploy succeeds after pushing to `main`, and verify login, RBAC enforcement, and inspection/work-order mutations against the live API.
+2. **MapLibre GL JS Roanoke Map View:** Replace `MapPlaceholder` with an interactive MapLibre vector map using a local OpenMapTiles Style JSON (`openmaptiles.json` + free public glyphs/sprites), rendering `/api/assets/geojson` points with click-to-inspect drawers, inspection/work-order logging, click-to-place asset creation, and RBAC-gated actions driven by the signed-in user.
 3. **Firebase Hosting (Spark) & GitHub Actions CI/CD:** Add `firebase.json` and `.github/workflows/` to deploy `frontend/dist` to Firebase Spark, and update `CORS_ORIGINS` on Render with the Firebase domain.

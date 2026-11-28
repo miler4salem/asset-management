@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Database, Layers, RotateCcw, Shield, Users } from "lucide-react";
+import { Database, Layers, Lock, RotateCcw, Shield, Users } from "lucide-react";
 import type { DataSourceMode } from "../../types/admin";
 
 export type AdminSection = "asset-types" | "users" | "roles";
@@ -17,6 +17,11 @@ interface AdminLayoutProps {
     users: DataSourceMode;
     roles: DataSourceMode;
   };
+  permissions: {
+    canManageAssetTypes: boolean;
+    canManageUsers: boolean;
+    canManageRoles: boolean;
+  };
   onResetSandbox: () => void;
   children: ReactNode;
 }
@@ -26,15 +31,20 @@ export function AdminLayout({
   onSelectSection,
   counts,
   modes,
+  permissions,
   onResetSandbox,
   children,
 }: AdminLayoutProps) {
+  const canViewRoles = permissions.canManageRoles || permissions.canManageUsers;
+
   const navItems: Array<{
     id: AdminSection;
     label: string;
     description: string;
     count: number;
     icon: typeof Layers;
+    visible: boolean;
+    readOnly: boolean;
   }> = [
     {
       id: "asset-types",
@@ -42,6 +52,8 @@ export function AdminLayout({
       description: "Schemas, colors & geometry",
       count: counts.assetTypes,
       icon: Layers,
+      visible: true,
+      readOnly: !permissions.canManageAssetTypes,
     },
     {
       id: "users",
@@ -49,6 +61,8 @@ export function AdminLayout({
       description: "Accounts & role assignment",
       count: counts.users,
       icon: Users,
+      visible: permissions.canManageUsers,
+      readOnly: false,
     },
     {
       id: "roles",
@@ -56,6 +70,8 @@ export function AdminLayout({
       description: "Access profiles & capabilities",
       count: counts.roles,
       icon: Shield,
+      visible: canViewRoles,
+      readOnly: !permissions.canManageRoles,
     },
   ];
 
@@ -73,49 +89,60 @@ export function AdminLayout({
               Admin Menu
             </div>
             <nav aria-label="Admin sections" className="space-y-1">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const isActive = activeSection === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onSelectSection(item.id)}
-                    className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left transition ${
-                      isActive
-                        ? "bg-slate-900 text-white shadow-sm"
-                        : "text-slate-700 hover:bg-slate-100"
-                    }`}
-                  >
-                    <div className="flex items-center gap-3">
-                      <Icon
-                        className={`h-4 w-4 shrink-0 ${
-                          isActive ? "text-sky-300" : "text-slate-500"
-                        }`}
-                      />
-                      <div>
-                        <div className="text-sm font-medium">{item.label}</div>
-                        <div
-                          className={`text-xs ${
-                            isActive ? "text-slate-300" : "text-slate-500"
-                          }`}
-                        >
-                          {item.description}
-                        </div>
-                      </div>
-                    </div>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
+              {navItems
+                .filter((item) => item.visible)
+                .map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeSection === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onSelectSection(item.id)}
+                      className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left transition ${
                         isActive
-                          ? "bg-white/15 text-white"
-                          : "bg-slate-100 text-slate-700"
+                          ? "bg-slate-900 text-white shadow-sm"
+                          : "text-slate-700 hover:bg-slate-100"
                       }`}
                     >
-                      {item.count}
-                    </span>
-                  </button>
-                );
-              })}
+                      <div className="flex items-center gap-3">
+                        <Icon
+                          className={`h-4 w-4 shrink-0 ${
+                            isActive ? "text-sky-300" : "text-slate-500"
+                          }`}
+                        />
+                        <div>
+                          <div className="flex items-center gap-1.5 text-sm font-medium">
+                            <span>{item.label}</span>
+                            {item.readOnly && (
+                              <Lock
+                                className={`h-3 w-3 ${
+                                  isActive ? "text-slate-300" : "text-slate-400"
+                                }`}
+                              />
+                            )}
+                          </div>
+                          <div
+                            className={`text-xs ${
+                              isActive ? "text-slate-300" : "text-slate-500"
+                            }`}
+                          >
+                            {item.description}
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
+                          isActive
+                            ? "bg-white/15 text-white"
+                            : "bg-slate-100 text-slate-700"
+                        }`}
+                      >
+                        {item.count}
+                      </span>
+                    </button>
+                  );
+                })}
             </nav>
           </div>
 
@@ -126,8 +153,8 @@ export function AdminLayout({
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
               {allLive
-                ? "Connected live to FastAPI + Neon PostgreSQL for Asset Types, Users, and Roles."
-                : `Asset Types (${modes.assetTypes}), Users (${modes.users}), Roles (${modes.roles}). Sandbox items automatically switch to live once 04_users_roles.sql is run and Render deploys.`}
+                ? "Connected live to FastAPI + Neon PostgreSQL for permitted admin resources."
+                : `Asset Types (${modes.assetTypes}), Users (${modes.users}), Roles (${modes.roles}).`}
             </p>
             <button
               type="button"

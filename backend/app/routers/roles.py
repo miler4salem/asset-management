@@ -4,7 +4,9 @@ from uuid import UUID
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
+from app.auth import CurrentUser, require_any_permission, require_permission
 from app.db import get_db
+from app.guardrails import MAX_ROLES, enforce_row_limit
 from app.schemas import (
     PERMISSION_COLUMN_MAP,
     RoleCreate,
@@ -78,6 +80,9 @@ def _resolve_create_booleans(payload: RoleCreate) -> dict[str, bool]:
 
 @router.get("", response_model=list[RoleOut])
 def list_roles(
+    _current_user: CurrentUser = Depends(
+        require_any_permission("roles:manage", "users:manage")
+    ),
     conn: psycopg.Connection = Depends(get_db),
 ) -> list[RoleOut]:
     """List all roles with flat permission flags, derived permission keys, and user counts."""
@@ -97,6 +102,9 @@ def list_roles(
 @router.get("/{role_id}", response_model=RoleOut)
 def get_role(
     role_id: UUID,
+    _current_user: CurrentUser = Depends(
+        require_any_permission("roles:manage", "users:manage")
+    ),
     conn: psycopg.Connection = Depends(get_db),
 ) -> RoleOut:
     """Return a single role by UUID."""
@@ -106,6 +114,7 @@ def get_role(
 @router.post("", response_model=RoleOut, status_code=status.HTTP_201_CREATED)
 def create_role(
     payload: RoleCreate,
+    _current_user: CurrentUser = Depends(require_permission("roles:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> RoleOut:
     """Create a new custom role."""
@@ -113,6 +122,7 @@ def create_role(
 
     try:
         with conn.cursor() as cur:
+            enforce_row_limit(cur, "roles", MAX_ROLES, "roles")
             cur.execute(
                 """
                 INSERT INTO public.roles (
@@ -160,6 +170,7 @@ def create_role(
 def update_role(
     role_id: UUID,
     payload: RoleUpdate,
+    _current_user: CurrentUser = Depends(require_permission("roles:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> RoleOut:
     """Update an existing role's metadata or permission flags."""
@@ -224,6 +235,7 @@ def update_role(
 @router.delete("/{role_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_role(
     role_id: UUID,
+    _current_user: CurrentUser = Depends(require_permission("roles:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> Response:
     """Delete a non-system role if no users are currently assigned to it."""

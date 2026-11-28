@@ -5,7 +5,9 @@ import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from psycopg.types.json import Jsonb
 
+from app.auth import CurrentUser, get_current_user, require_permission
 from app.db import get_db
+from app.guardrails import MAX_ASSET_TYPES, enforce_row_limit
 from app.schemas import AssetTypeCreate, AssetTypeOut, AssetTypeUpdate
 
 router = APIRouter(prefix="/api/asset-types", tags=["Asset Types"])
@@ -58,6 +60,7 @@ def list_asset_types(
         False,
         description="Include archived/inactive asset types alongside active ones.",
     ),
+    _current_user: CurrentUser = Depends(get_current_user),
     conn: psycopg.Connection = Depends(get_db),
 ) -> list[AssetTypeOut]:
     """Return Supervisor-defined asset types with live asset counts."""
@@ -78,6 +81,7 @@ def list_asset_types(
 @router.get("/{type_id}", response_model=AssetTypeOut)
 def get_asset_type(
     type_id: UUID,
+    _current_user: CurrentUser = Depends(get_current_user),
     conn: psycopg.Connection = Depends(get_db),
 ) -> AssetTypeOut:
     """Return a single asset type definition by UUID."""
@@ -87,6 +91,7 @@ def get_asset_type(
 @router.post("", response_model=AssetTypeOut, status_code=status.HTTP_201_CREATED)
 def create_asset_type(
     payload: AssetTypeCreate,
+    _current_user: CurrentUser = Depends(require_permission("asset_types:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> AssetTypeOut:
     """Create a new Supervisor-defined asset type."""
@@ -99,6 +104,7 @@ def create_asset_type(
 
     try:
         with conn.cursor() as cur:
+            enforce_row_limit(cur, "asset_types", MAX_ASSET_TYPES, "asset types")
             cur.execute(
                 """
                 INSERT INTO gis.asset_types (
@@ -139,6 +145,7 @@ def create_asset_type(
 def update_asset_type(
     type_id: UUID,
     payload: AssetTypeUpdate,
+    _current_user: CurrentUser = Depends(require_permission("asset_types:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> AssetTypeOut:
     """Update an existing asset type's metadata, color, active status, or field schema."""
@@ -209,6 +216,7 @@ def update_asset_type(
 @router.delete("/{type_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_asset_type(
     type_id: UUID,
+    _current_user: CurrentUser = Depends(require_permission("asset_types:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> Response:
     """Delete an asset type if no spatial assets currently reference it."""

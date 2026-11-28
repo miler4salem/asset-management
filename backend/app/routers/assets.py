@@ -10,7 +10,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import StreamingResponse
 from psycopg.types.json import Jsonb
 
+from app.auth import CurrentUser, get_current_user, require_permission
 from app.db import get_db
+from app.guardrails import MAX_ASSETS, enforce_row_limit
 from app.schemas import (
     AssetCreate,
     AssetDetailOut,
@@ -330,6 +332,7 @@ def list_assets_geojson(
     min_condition: int | None = Query(None, ge=1, le=5),
     max_condition: int | None = Query(None, ge=1, le=5),
     search: str | None = Query(None, description="Case-insensitive match on asset_tag or name"),
+    _current_user: CurrentUser = Depends(get_current_user),
     conn: psycopg.Connection = Depends(get_db),
 ) -> dict[str, Any]:
     """Return filtered assets as a GeoJSON FeatureCollection for MapLibre GL JS."""
@@ -381,6 +384,7 @@ def list_nearby_assets(
     type: str | None = Query(None, description="Filter by asset type code"),
     status_filter: str | None = Query(None, alias="status", description="Filter by asset status"),
     limit: int = Query(50, ge=1, le=200),
+    _current_user: CurrentUser = Depends(get_current_user),
     conn: psycopg.Connection = Depends(get_db),
 ) -> dict[str, Any]:
     """Return assets within `radius_m` meters of `(lon, lat)` sorted by distance."""
@@ -443,6 +447,7 @@ def export_assets(
     min_condition: int | None = Query(None, ge=1, le=5),
     max_condition: int | None = Query(None, ge=1, le=5),
     search: str | None = Query(None, description="Case-insensitive match on asset_tag or name"),
+    _current_user: CurrentUser = Depends(require_permission("data:export")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> Response:
     """Download filtered assets as GeoJSON or CSV."""
@@ -551,6 +556,7 @@ def list_assets(
     search: str | None = Query(None, description="Case-insensitive match on asset_tag or name"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    _current_user: CurrentUser = Depends(get_current_user),
     conn: psycopg.Connection = Depends(get_db),
 ) -> AssetListOut:
     """Return a paginated, tabular list of filtered assets."""
@@ -613,11 +619,13 @@ def list_assets(
 @router.post("", response_model=AssetDetailOut, status_code=status.HTTP_201_CREATED)
 def create_asset(
     payload: AssetCreate,
+    _current_user: CurrentUser = Depends(require_permission("assets:write")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> AssetDetailOut:
     """Create a new Point spatial asset in `gis.assets`."""
     try:
         with conn.cursor() as cur:
+            enforce_row_limit(cur, "assets", MAX_ASSETS, "assets")
             cur.execute(
                 "SELECT id, code FROM gis.asset_types WHERE id = %s;",
                 (payload.asset_type_id,),
@@ -689,6 +697,7 @@ def create_asset(
 @router.get("/{asset_id}", response_model=AssetDetailOut)
 def get_asset_detail(
     asset_id: UUID,
+    _current_user: CurrentUser = Depends(get_current_user),
     conn: psycopg.Connection = Depends(get_db),
 ) -> AssetDetailOut:
     """Return full asset metadata, type schema, inspections, and work orders."""
@@ -699,6 +708,7 @@ def get_asset_detail(
 def update_asset(
     asset_id: UUID,
     payload: AssetUpdate,
+    _current_user: CurrentUser = Depends(require_permission("assets:write")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> AssetDetailOut:
     """Partially update an asset's metadata, custom attributes, or Point geometry."""
@@ -783,6 +793,7 @@ def update_asset(
 @router.delete("/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_asset(
     asset_id: UUID,
+    _current_user: CurrentUser = Depends(require_permission("assets:write")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> Response:
     """Delete an asset (cascading its inspections and work orders)."""

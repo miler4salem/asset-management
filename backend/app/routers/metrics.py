@@ -1,6 +1,7 @@
 import psycopg
 from fastapi import APIRouter, Depends
 
+from app.auth import CurrentUser, get_current_user
 from app.db import get_db
 from app.schemas import AssetTypeMetricOut, MetricsSummaryOut, WorkOrderMetricsOut
 
@@ -9,6 +10,7 @@ router = APIRouter(prefix="/api/metrics", tags=["Metrics"])
 
 @router.get("/summary", response_model=MetricsSummaryOut)
 def get_metrics_summary(
+    _current_user: CurrentUser = Depends(get_current_user),
     conn: psycopg.Connection = Depends(get_db),
 ) -> MetricsSummaryOut:
     """Return aggregate asset, condition, and work-order metrics for KPI cards."""

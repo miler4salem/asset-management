@@ -5,11 +5,21 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.guardrails import (
+    MAX_ATTRIBUTES_BYTES,
+    MAX_ATTRIBUTES_KEYS,
+    MAX_FIELD_SCHEMA_BYTES,
+    MAX_FIELD_SCHEMA_ITEMS,
+    validate_json_byte_size,
+)
+
 HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 GeometryTypeLiteral = Literal["Point", "LineString", "Polygon"]
 AssetStatusLiteral = Literal["active", "needs_repair", "out_of_service", "retired"]
 FieldTypeLiteral = Literal["text", "number", "boolean", "date"]
+WorkOrderStatusLiteral = Literal["open", "in_progress", "completed", "cancelled"]
+WorkOrderPriorityLiteral = Literal["low", "medium", "high", "critical"]
 
 PERMISSION_COLUMN_MAP: dict[str, str] = {
     "users:manage": "can_manage_users",
@@ -31,14 +41,33 @@ def booleans_to_permissions(row: dict[str, Any]) -> list[str]:
     ]
 
 
+def _validate_optional_password(value: str | None) -> str | None:
+    if value is None or value.strip() == "":
+        return None
+    if len(value) < 8:
+        raise ValueError("Password must be at least 8 characters long")
+    if len(value) > 128:
+        raise ValueError("Password must not exceed 128 characters")
+    return value
+
+
+def _validate_attributes_payload(value: dict[str, Any]) -> dict[str, Any]:
+    if len(value) > MAX_ATTRIBUTES_KEYS:
+        raise ValueError(
+            f"attributes cannot exceed {MAX_ATTRIBUTES_KEYS} keys"
+        )
+    validate_json_byte_size(value, MAX_ATTRIBUTES_BYTES, "attributes")
+    return value
+
+
 # ---------------------------------------------------------------------------
 # Asset Types
 # ---------------------------------------------------------------------------
 
 
 class FieldSchemaItem(BaseModel):
-    key: str
-    label: str
+    key: str = Field(..., max_length=64)
+    label: str = Field(..., max_length=100)
     type: FieldTypeLiteral = "text"
     required: bool = False
 
@@ -51,13 +80,22 @@ class FieldSchemaItem(BaseModel):
         return cleaned
 
 
-def _validate_unique_field_keys(items: list[FieldSchemaItem]) -> list[FieldSchemaItem]:
+def _validate_field_schema(items: list[FieldSchemaItem]) -> list[FieldSchemaItem]:
+    if len(items) > MAX_FIELD_SCHEMA_ITEMS:
+        raise ValueError(
+            f"field_schema cannot exceed {MAX_FIELD_SCHEMA_ITEMS} fields"
+        )
     seen: set[str] = set()
     for item in items:
         lowered = item.key.lower()
         if lowered in seen:
             raise ValueError(f"Duplicate custom field key: '{item.key}'")
         seen.add(lowered)
+    validate_json_byte_size(
+        [item.model_dump() for item in items],
+        MAX_FIELD_SCHEMA_BYTES,
+        "field_schema",
+    )
     return items
 
 
@@ -76,9 +114,9 @@ class AssetTypeOut(BaseModel):
 
 
 class AssetTypeCreate(BaseModel):
-    code: str
-    label: str
-    description: str | None = None
+    code: str = Field(..., max_length=64)
+    label: str = Field(..., max_length=120)
+    description: str | None = Field(None, max_length=500)
     geometry_type: GeometryTypeLiteral = "Point"
     color: str = "#3b82f6"
     field_schema: list[FieldSchemaItem] = Field(default_factory=list)
@@ -111,13 +149,13 @@ class AssetTypeCreate(BaseModel):
     @field_validator("field_schema")
     @classmethod
     def check_unique_keys(cls, items: list[FieldSchemaItem]) -> list[FieldSchemaItem]:
-        return _validate_unique_field_keys(items)
+        return _validate_field_schema(items)
 
 
 class AssetTypeUpdate(BaseModel):
-    code: str | None = None
-    label: str | None = None
-    description: str | None = None
+    code: str | None = Field(None, max_length=64)
+    label: str | None = Field(None, max_length=120)
+    description: str | None = Field(None, max_length=500)
     geometry_type: GeometryTypeLiteral | None = None
     color: str | None = None
     field_schema: list[FieldSchemaItem] | None = None
@@ -160,7 +198,7 @@ class AssetTypeUpdate(BaseModel):
     ) -> list[FieldSchemaItem] | None:
         if items is None:
             return None
-        return _validate_unique_field_keys(items)
+        return _validate_field_schema(items)
 
 
 # ---------------------------------------------------------------------------
@@ -198,9 +236,9 @@ def _extract_point_coords(
 
 
 class AssetCreate(BaseModel):
-    asset_tag: str | None = None
+    asset_tag: str | None = Field(None, max_length=64)
     asset_type_id: UUID
-    name: str
+    name: str = Field(..., max_length=160)
     status: AssetStatusLiteral = "active"
     condition_score: int | None = Field(None, ge=1, le=5)
     install_date: date | None = None
@@ -217,6 +255,11 @@ class AssetCreate(BaseModel):
             raise ValueError("name must not be empty")
         return cleaned
 
+    @field_validator("attributes")
+    @classmethod
+    def validate_attributes(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return _validate_attributes_payload(value)
+
     @model_validator(mode="after")
     def ensure_coordinates(self) -> "AssetCreate":
         coords = _extract_point_coords(self.longitude, self.latitude, self.geometry)
@@ -229,9 +272,9 @@ class AssetCreate(BaseModel):
 
 
 class AssetUpdate(BaseModel):
-    asset_tag: str | None = None
+    asset_tag: str | None = Field(None, max_length=64)
     asset_type_id: UUID | None = None
-    name: str | None = None
+    name: str | None = Field(None, max_length=160)
     status: AssetStatusLiteral | None = None
     condition_score: int | None = Field(None, ge=1, le=5)
     install_date: date | None = None
@@ -249,6 +292,15 @@ class AssetUpdate(BaseModel):
         if not cleaned:
             raise ValueError("name must not be empty")
         return cleaned
+
+    @field_validator("attributes")
+    @classmethod
+    def validate_optional_attributes(
+        cls, value: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        return _validate_attributes_payload(value)
 
     @model_validator(mode="after")
     def normalize_optional_coordinates(self) -> "AssetUpdate":
@@ -285,6 +337,25 @@ class AssetListOut(BaseModel):
     offset: int
 
 
+class AssetInspectionCreate(BaseModel):
+    condition_score: int = Field(..., ge=1, le=5)
+    inspector_name: str | None = Field(None, max_length=120)
+    notes: str | None = Field(None, max_length=2000)
+    inspected_at: datetime | None = None
+
+    @field_validator("inspector_name", "notes")
+    @classmethod
+    def clean_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class InspectionCreate(AssetInspectionCreate):
+    asset_id: UUID
+
+
 class InspectionOut(BaseModel):
     id: UUID
     asset_id: UUID
@@ -302,6 +373,62 @@ class InspectionListOut(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class WorkOrderCreate(BaseModel):
+    asset_id: UUID
+    inspection_id: UUID | None = None
+    title: str = Field(..., min_length=1, max_length=200)
+    description: str | None = Field(None, max_length=2000)
+    priority: WorkOrderPriorityLiteral = "medium"
+    status: WorkOrderStatusLiteral = "open"
+    estimated_cost: float | None = Field(None, ge=0, le=10_000_000)
+    due_date: date | None = None
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("title must not be empty")
+        return cleaned
+
+    @field_validator("description")
+    @classmethod
+    def clean_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class WorkOrderUpdate(BaseModel):
+    inspection_id: UUID | None = None
+    title: str | None = Field(None, min_length=1, max_length=200)
+    description: str | None = Field(None, max_length=2000)
+    priority: WorkOrderPriorityLiteral | None = None
+    status: WorkOrderStatusLiteral | None = None
+    estimated_cost: float | None = Field(None, ge=0, le=10_000_000)
+    due_date: date | None = None
+    completed_at: datetime | None = None
+
+    @field_validator("title")
+    @classmethod
+    def validate_optional_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("title must not be empty")
+        return cleaned
+
+    @field_validator("description")
+    @classmethod
+    def clean_optional_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
 
 class WorkOrderOut(BaseModel):
@@ -386,9 +513,9 @@ def _validate_permission_keys(perms: list[str] | None) -> list[str] | None:
 
 
 class RoleCreate(BaseModel):
-    code: str
-    name: str
-    description: str = ""
+    code: str = Field(..., max_length=64)
+    name: str = Field(..., max_length=100)
+    description: str = Field("", max_length=500)
     permissions: list[str] | None = None
     can_manage_users: bool = False
     can_manage_roles: bool = False
@@ -421,9 +548,9 @@ class RoleCreate(BaseModel):
 
 
 class RoleUpdate(BaseModel):
-    code: str | None = None
-    name: str | None = None
-    description: str | None = None
+    code: str | None = Field(None, max_length=64)
+    name: str | None = Field(None, max_length=100)
+    description: str | None = Field(None, max_length=500)
     permissions: list[str] | None = None
     can_manage_users: bool | None = None
     can_manage_roles: bool | None = None
@@ -477,10 +604,11 @@ class UserOut(BaseModel):
 
 
 class UserCreate(BaseModel):
-    full_name: str
-    email: str
+    full_name: str = Field(..., max_length=120)
+    email: str = Field(..., max_length=254)
     is_active: bool = True
-    role_ids: list[UUID] = Field(default_factory=list)
+    role_ids: list[UUID] = Field(default_factory=list, max_length=20)
+    password: str | None = Field(None, max_length=128)
 
     @field_validator("full_name")
     @classmethod
@@ -498,12 +626,18 @@ class UserCreate(BaseModel):
             raise ValueError("A valid email address is required")
         return cleaned
 
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str | None) -> str | None:
+        return _validate_optional_password(value)
+
 
 class UserUpdate(BaseModel):
-    full_name: str | None = None
-    email: str | None = None
+    full_name: str | None = Field(None, max_length=120)
+    email: str | None = Field(None, max_length=254)
     is_active: bool | None = None
-    role_ids: list[UUID] | None = None
+    role_ids: list[UUID] | None = Field(None, max_length=20)
+    password: str | None = Field(None, max_length=128)
 
     @field_validator("full_name")
     @classmethod
@@ -525,9 +659,49 @@ class UserUpdate(BaseModel):
             raise ValueError("A valid email address is required")
         return cleaned
 
+    @field_validator("password")
+    @classmethod
+    def validate_optional_password(cls, value: str | None) -> str | None:
+        return _validate_optional_password(value)
+
 
 class UserRoleAssignment(BaseModel):
+    role_ids: list[UUID] = Field(default_factory=list, max_length=20)
+
+
+# ---------------------------------------------------------------------------
+# Authentication
+# ---------------------------------------------------------------------------
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., max_length=254)
+    password: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_login_email(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if "@" not in cleaned or cleaned.startswith("@") or cleaned.endswith("@"):
+            raise ValueError("A valid email address is required")
+        return cleaned
+
+
+class AuthUserOut(BaseModel):
+    id: UUID
+    full_name: str
+    email: str
+    is_active: bool
     role_ids: list[UUID] = Field(default_factory=list)
+    roles: list[UserRoleSummaryOut] = Field(default_factory=list)
+    permissions: list[str] = Field(default_factory=list)
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+    user: AuthUserOut
 
 
 # ---------------------------------------------------------------------------

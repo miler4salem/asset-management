@@ -259,7 +259,10 @@ export async function fetchAssetTypes(): Promise<{
       return { items, mode: "live" };
     }
     return { items: getLocalAssetTypes(), mode: "sandbox" };
-  } catch {
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+      throw error;
+    }
     return { items: getLocalAssetTypes(), mode: "sandbox" };
   }
 }
@@ -419,7 +422,10 @@ export async function fetchRoles(): Promise<{
       return { items, mode: "live" };
     }
     return { items: getLocalRoles(), mode: "sandbox" };
-  } catch {
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+      throw error;
+    }
     return { items: getLocalRoles(), mode: "sandbox" };
   }
 }
@@ -586,7 +592,10 @@ export async function fetchUsers(): Promise<{
       return { items, mode: "live" };
     }
     return { items: getLocalUsers(), mode: "sandbox" };
-  } catch {
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+      throw error;
+    }
     return { items: getLocalUsers(), mode: "sandbox" };
   }
 }
@@ -596,12 +605,16 @@ export async function createUser(input: UserInput): Promise<{
   mode: DataSourceMode;
 }> {
   const normalizedEmail = input.email.trim().toLowerCase();
-  const payload: UserInput = {
+  const baseUserFields = {
     full_name: input.full_name.trim(),
     email: normalizedEmail,
     is_active: input.is_active,
     role_ids: Array.from(new Set(input.role_ids)),
   };
+  const payload: UserInput =
+    input.password && input.password.trim()
+      ? { ...baseUserFields, password: input.password }
+      : baseUserFields;
 
   try {
     const created = await apiRequest<User>("/api/users", {
@@ -628,7 +641,7 @@ export async function createUser(input: UserInput): Promise<{
     const now = new Date().toISOString();
     const created: User = {
       id: crypto.randomUUID(),
-      ...payload,
+      ...baseUserFields,
       created_at: now,
       updated_at: now,
     };
@@ -643,12 +656,16 @@ export async function updateUser(
   input: UserInput,
 ): Promise<{ item: User; mode: DataSourceMode }> {
   const normalizedEmail = input.email.trim().toLowerCase();
-  const payload: UserInput = {
+  const baseUserFields = {
     full_name: input.full_name.trim(),
     email: normalizedEmail,
     is_active: input.is_active,
     role_ids: Array.from(new Set(input.role_ids)),
   };
+  const payload: UserInput =
+    input.password && input.password.trim()
+      ? { ...baseUserFields, password: input.password }
+      : baseUserFields;
 
   try {
     const updated = await apiRequest<User>(`/api/users/${id}`, {
@@ -683,7 +700,7 @@ export async function updateUser(
 
     const updated: User = {
       ...existing,
-      ...payload,
+      ...baseUserFields,
       updated_at: new Date().toISOString(),
     };
     writeStorage(

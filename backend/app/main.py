@@ -3,13 +3,27 @@ from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.config import get_cors_origins, get_database_url
-from app.routers import asset_types, assets, inspections, metrics, roles, users, work_orders
+from app.config import get_cors_origins, get_database_url, is_docs_enabled
+from app.routers import (
+    asset_types,
+    assets,
+    auth,
+    inspections,
+    metrics,
+    roles,
+    users,
+    work_orders,
+)
+
+docs_enabled = is_docs_enabled()
 
 app = FastAPI(
     title="GIS Asset Management API",
-    version="0.3.0",
+    version="0.4.0",
     description="FastAPI + PostGIS REST API for municipal GIS asset management.",
+    docs_url="/docs" if docs_enabled else None,
+    redoc_url="/redoc" if docs_enabled else None,
+    openapi_url="/openapi.json" if docs_enabled else None,
 )
 
 app.add_middleware(
@@ -20,6 +34,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth.router)
 app.include_router(asset_types.router)
 app.include_router(assets.router)
 app.include_router(inspections.router)

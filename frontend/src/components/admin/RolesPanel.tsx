@@ -12,6 +12,7 @@ interface RolesPanelProps {
   roles: Role[];
   users: User[];
   loading: boolean;
+  canManageRoles?: boolean;
   onCreateRole: (input: RoleInput) => Promise<void>;
   onUpdateRole: (id: string, input: RoleInput) => Promise<void>;
   onDeleteRole: (id: string) => Promise<void>;
@@ -29,6 +30,7 @@ export function RolesPanel({
   roles,
   users,
   loading,
+  canManageRoles = true,
   onCreateRole,
   onUpdateRole,
   onDeleteRole,
@@ -153,17 +155,23 @@ export function RolesPanel({
             team roles.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setEditingRole(null);
-            setModalOpen(true);
-          }}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-slate-800"
-        >
-          <Plus className="h-4 w-4" />
-          New Role
-        </button>
+        {canManageRoles ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEditingRole(null);
+              setModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" />
+            New Role
+          </button>
+        ) : (
+          <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-600">
+            Read-only
+          </span>
+        )}
       </div>
 
       <div className="border-b border-slate-100 bg-slate-50/60 px-6 py-3">
@@ -217,38 +225,40 @@ export function RolesPanel({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingRole(role);
-                          setModalOpen(true);
-                        }}
-                        title="Edit role"
-                        className="rounded-lg p-1.5 text-slate-500 hover:bg-white hover:text-slate-900"
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteRole(role)}
-                        disabled={deleteBlocked}
-                        title={
-                          role.is_system
-                            ? "System roles cannot be deleted"
-                            : assignedCount > 0
-                              ? `Assigned to ${assignedCount} user(s); unassign first`
-                              : "Delete role"
-                        }
-                        className={`rounded-lg p-1.5 ${
-                          deleteBlocked
-                            ? "cursor-not-allowed text-slate-300"
-                            : "text-slate-500 hover:bg-rose-50 hover:text-rose-600"
-                        }`}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
+                    {canManageRoles && (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingRole(role);
+                            setModalOpen(true);
+                          }}
+                          title="Edit role"
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-white hover:text-slate-900"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteRole(role)}
+                          disabled={deleteBlocked}
+                          title={
+                            role.is_system
+                              ? "System roles cannot be deleted"
+                              : assignedCount > 0
+                                ? `Assigned to ${assignedCount} user(s); unassign first`
+                                : "Delete role"
+                          }
+                          className={`rounded-lg p-1.5 ${
+                            deleteBlocked
+                              ? "cursor-not-allowed text-slate-300"
+                              : "text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                          }`}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {role.description && (

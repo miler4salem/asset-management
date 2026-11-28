@@ -15,6 +15,7 @@ interface UsersPanelProps {
   users: User[];
   roles: Role[];
   loading: boolean;
+  canManageUsers?: boolean;
   onCreateUser: (input: UserInput) => Promise<void>;
   onUpdateUser: (id: string, input: UserInput) => Promise<void>;
   onAssignRoles: (userId: string, roleIds: string[]) => Promise<void>;
@@ -25,6 +26,7 @@ export function UsersPanel({
   users,
   roles,
   loading,
+  canManageUsers = true,
   onCreateUser,
   onUpdateUser,
   onAssignRoles,
@@ -37,6 +39,7 @@ export function UsersPanel({
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [isActive, setIsActive] = useState(true);
   const [selectedRoleIds, setSelectedRoleIds] = useState<string[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
@@ -65,8 +68,12 @@ export function UsersPanel({
   }, [users, search, roleFilter]);
 
   useEffect(() => {
-    if (!userModalOpen) return;
+    if (!userModalOpen) {
+      setPassword("");
+      return;
+    }
     setFormError(null);
+    setPassword("");
     if (editingUser) {
       setFullName(editingUser.full_name);
       setEmail(editingUser.email);
@@ -103,6 +110,10 @@ export function UsersPanel({
       setFormError("A valid email address is required.");
       return;
     }
+    if (password.trim() && password.length < 8) {
+      setFormError("Password must be at least 8 characters.");
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -111,6 +122,7 @@ export function UsersPanel({
         email: email.trim().toLowerCase(),
         is_active: isActive,
         role_ids: selectedRoleIds,
+        ...(password.trim() ? { password } : {}),
       };
       if (editingUser) {
         await onUpdateUser(editingUser.id, payload);
@@ -170,17 +182,23 @@ export function UsersPanel({
             roles.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setEditingUser(null);
-            setUserModalOpen(true);
-          }}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-slate-800"
-        >
-          <Plus className="h-4 w-4" />
-          New User
-        </button>
+        {canManageUsers ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEditingUser(null);
+              setUserModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" />
+            New User
+          </button>
+        ) : (
+          <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-600">
+            Read-only
+          </span>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/60 px-6 py-3">
@@ -270,50 +288,54 @@ export function UsersPanel({
                     </span>
                   </td>
                   <td className="px-6 py-4">
-                    <div className="flex items-center justify-end gap-1">
-                      <button
-                        type="button"
-                        onClick={() => openAssignModal(user)}
-                        title="Assign roles"
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                      >
-                        <ShieldCheck className="h-3.5 w-3.5 text-sky-600" />
-                        Assign Roles
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingUser(user);
-                          setUserModalOpen(true);
-                        }}
-                        title="Edit user"
-                        className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleActive(user)}
-                        title={
-                          user.is_active ? "Deactivate user" : "Activate user"
-                        }
-                        className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                      >
-                        {user.is_active ? (
-                          <UserX className="h-4 w-4" />
-                        ) : (
-                          <UserCheck className="h-4 w-4" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteUser(user)}
-                        title="Delete user"
-                        className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
+                    {canManageUsers ? (
+                      <div className="flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => openAssignModal(user)}
+                          title="Assign roles"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5 text-sky-600" />
+                          Assign Roles
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingUser(user);
+                            setUserModalOpen(true);
+                          }}
+                          title="Edit user"
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleActive(user)}
+                          title={
+                            user.is_active ? "Deactivate user" : "Activate user"
+                          }
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                        >
+                          {user.is_active ? (
+                            <UserX className="h-4 w-4" />
+                          ) : (
+                            <UserCheck className="h-4 w-4" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteUser(user)}
+                          title="Delete user"
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="text-right text-xs text-slate-400">—</div>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -373,6 +395,24 @@ export function UsersPanel({
                   placeholder="morgan.ellis@roanoke-gis.demo"
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
                   required
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  {editingUser ? "New Password (optional)" : "Password (optional)"}
+                </label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={
+                    editingUser
+                      ? "Leave blank to keep current password"
+                      : "Optional — min 8 chars to enable login"
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
                 />
               </div>
 
