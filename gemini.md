@@ -1,6 +1,6 @@
 # Roanoke GIS Asset Management Demo — Agent Context & Engineering Decisions
 
-Full-stack, strictly **\$0/month** municipal GIS asset management web application built with **React + TypeScript + Vite + Tailwind CSS** (with **MapLibre GL JS** planned next), a **Python FastAPI** REST API on **Render**, and **PostgreSQL + PostGIS 3.6** on **Neon**.
+Full-stack, strictly **\$0/month** municipal GIS asset management web application built with **React + TypeScript + Vite + Tailwind CSS + MapLibre GL JS**, a **Python FastAPI** REST API on **Render**, and **PostgreSQL + PostGIS 3.6** on **Neon**.
 
 - **Repository:** `https://github.com/miler4salem/asset-management`
 - **Live FastAPI Service (Render):** `https://asset-management-api-u5ij.onrender.com`
@@ -70,11 +70,14 @@ Keep this checklist updated when running SQL in Neon or changing deployment vari
   * `DATABASE_URL`: Configured (Neon pooled `-pooler` connection string).
   * `JWT_SECRET`: Configured on Render.
   * `JWT_EXPIRE_MINUTES`: Optional (defaults to `480` minutes, clamped `5`–`10080`).
-  * `ENABLE_DOCS`: Optional (defaults to `false`; set `true` only temporarily when testing `/docs`).
-  * `CORS_ORIGINS`: Currently unset on Render; [`backend/app/config.py`](backend/app/config.py) automatically allows `http://localhost:5173` and `http://127.0.0.1:5173`. Add `https://<project>.web.app,https://<project>.firebaseapp.com` on Render once Firebase Hosting is provisioned.
+  * `ENABLE_DOCS`: Optional (defaults to `false`; Admin Console **API Docs** button works regardless via `GET /api/admin/openapi.json`).
+  * `CORS_ORIGINS`: Set on Render to `https://asset-management-8de16.web.app,https://asset-management-8de16.firebaseapp.com` (local Vite origins `http://localhost:5173` and `http://127.0.0.1:5173` are always included by [`backend/app/config.py`](backend/app/config.py)).
+* **Firebase Hosting (Spark) & GitHub Actions:**
+  * Firebase Project ID: `asset-management-8de16` (`https://asset-management-8de16.web.app` / `https://asset-management-8de16.firebaseapp.com`).
+  * `.github/workflows/deploy-frontend.yml` builds `frontend/dist` with `VITE_ENABLE_DEMO_LOGIN=false` and deploys using `secrets.FIREBASE_SERVICE_ACCOUNT_ASSET_MANAGEMENT_8DE16`.
 * **Frontend Environment Files:**
-  * `frontend/.env.local` exists locally (gitignored) with `VITE_API_BASE_URL=https://asset-management-api-u5ij.onrender.com` (optionally add `VITE_ENABLE_DEMO_LOGIN=true` to show quick-fill demo buttons on the sign-in screen).
-  * Before enabling GitHub Actions deploys to Firebase Hosting, configure `VITE_API_BASE_URL` in **GitHub Repository Settings → Secrets and variables → Actions**.
+  * `frontend/.env.local` exists locally (gitignored) with `VITE_API_BASE_URL=https://asset-management-api-u5ij.onrender.com`.
+  * Optionally set `VITE_API_BASE_URL` in **GitHub Repository Settings → Secrets and variables → Actions → Variables** (defaults to `https://asset-management-api-u5ij.onrender.com`).
 
 ---
 
@@ -101,17 +104,17 @@ asset-management/
 │           ├── users.py             # Full CRUD for users, password updates & role assignment
 │           └── metrics.py           # KPI summary aggregations (GET)
 ├── frontend/
-│   ├── package.json                 # React 19, TypeScript, Vite 6, Tailwind v4, Lucide
+│   ├── package.json                 # React 19, TypeScript, Vite 6, Tailwind v4, MapLibre, Lucide
 │   ├── vite.config.ts               # Vite + Tailwind v4 plugin config
 │   ├── .env.example                 # Template for VITE_API_BASE_URL & VITE_ENABLE_DEMO_LOGIN
 │   └── src/
-│       ├── config/map.ts            # Roanoke, VA default viewport & OSM US TileJSON URL
-│       ├── types/admin.ts           # TypeScript interfaces for Auth, Asset Types, Users & Roles
-│       ├── api/                     # Typed fetch wrapper (Bearer JWT), auth & admin APIs
+│       ├── config/                  # Roanoke viewport/OSM US TileJSON & OpenMapTiles Style JSON
+│       ├── types/                   # TypeScript interfaces for Auth, Admin & GIS entities
+│       ├── api/                     # Typed fetch wrapper (Bearer JWT), auth, admin & GIS APIs
 │       └── components/
 │           ├── AppHeader.tsx        # Navigation, signed-in user badge, Sign Out & /health pill
 │           ├── LoginScreen.tsx      # Email/password login + optional demo account quick-fill
-│           ├── MapPlaceholder.tsx   # Preview stub for upcoming MapLibre GL JS view
+│           ├── map/                 # MapView (MapLibre GL JS), AssetDetailDrawer & AssetFormModal
 │           └── admin/               # RBAC-gated AssetTypesPanel, UsersPanel, RolesPanel
 ├── sql/
 │   ├── 01_schema.sql                # 3-schema PostGIS DDL (extensions, gis, public)
@@ -126,7 +129,8 @@ asset-management/
 ### Summary of Completed Features
 * **PostGIS Database & Triggers:** 3-schema layout (`extensions`, `gis`, `public`), GIST/GIN/B-tree indexes, `trg_inspections_sync_condition` keeping `gis.assets.condition_score` synced to the latest inspection, Roanoke sample seed data (4 asset types, 24 point assets, 30 inspections, 12 work orders), and RBAC tables (`roles`, `users`, `user_roles`, `password_hash`).
 * **FastAPI REST API & Auth:** Deployed on Render (`uvicorn app.main:app --host 0.0.0.0 --port $PORT`, Root Directory `backend`) with HS256 Bearer JWT auth (`POST /api/auth/login`, `GET /api/auth/me`), server-side RBAC on all `/api/*` routes, `/docs` disabled by default (`ENABLE_DOCS`), write guardrails (size/row caps), spatial `bbox` GeoJSON, meter-radius `ST_DWithin` search, streaming CSV/GeoJSON export, KPI summary metrics, and full CRUD across Asset Types, Assets, Inspections, Work Orders, Roles, and Users.
-* **React + TypeScript Auth & Admin Console:** Email/password login screen (with optional `VITE_ENABLE_DEMO_LOGIN` quick-fill), Bearer token session handling, RBAC-gated Admin Console supporting Asset Types, Users (with optional password management & multi-role assignment), and Roles with 7 permission checkboxes.
+* **React + TypeScript Auth & Admin Console:** Email/password login screen (with optional `VITE_ENABLE_DEMO_LOGIN` quick-fill), Bearer token session handling, RBAC-gated Admin Console supporting Asset Types, Users (with optional password management & multi-role assignment), Roles with 7 permission checkboxes, and an Admin-only Swagger API Docs launcher.
+* **MapLibre GL JS Roanoke Map View:** Zero-API-key OpenMapTiles vector basemap (`Street` / `Light` themes), KPI summary strip, collapsible filter & PostGIS spatial tools (`bbox` viewport filter, `ST_DWithin` nearby meter-radius search, GeoJSON/CSV export), click-to-place asset creation with dynamic `field_schema` forms, and an Asset Detail Drawer for editing assets, logging/deleting inspections, and managing work orders.
 
 ---
 
@@ -152,12 +156,14 @@ asset-management/
 
 1. **OSM US Vector URL Is a TileJSON, Not a Full MapLibre Style JSON:**
    * `https://tiles.openstreetmap.us/vector/openmaptiles.json` is a **TileJSON** data source manifest, not a complete MapLibre **Style JSON**. Passing it directly as MapLibre's `style` option will not render layers. Wrap it inside `"sources"` of a local OpenMapTiles-compatible Style JSON paired with free public glyph/sprite URLs.
-2. **PostGIS Isolated in `extensions` Requires Schema-Qualified SQL:**
+2. **MapLibre GL JS v6+ Worker URL in Vite:**
+   * `maplibre-gl` v6+ resolves `./maplibre-gl-worker.mjs` relative to `import.meta.url`, which 404s when Vite pre-bundles `maplibre-gl` into `node_modules/.vite/deps/`. Import `maplibre-gl/dist/maplibre-gl-worker.mjs?url` and call `maplibregl.setWorkerUrl(...)` in [`MapView.tsx`](frontend/src/components/map/MapView.tsx).
+3. **PostGIS Isolated in `extensions` Requires Schema-Qualified SQL:**
    * Because PostGIS is installed with `WITH SCHEMA extensions`, unqualified `ST_*` functions and `PostGIS_Version()` fail when `extensions` is not on `search_path`. Always schema-qualify spatial types, casts, and functions (`extensions.geometry(Point, 4326)`, `::extensions.geography`, `extensions.ST_AsGeoJSON`, `extensions.ST_DWithin`, `extensions.PostGIS_Version()`).
-3. **`psycopg` v3 `jsonb` Adaptation & Case-Insensitive Email Uniqueness:**
+4. **`psycopg` v3 `jsonb` Adaptation & Case-Insensitive Email Uniqueness:**
    * Always wrap Python `dict`/`list` parameters bound to `jsonb` columns (`field_schema`, `attributes`) in `psycopg.types.json.Jsonb(...)`—raw dicts/lists raise `ProgrammingError` in `psycopg` v3.
    * `public.users` enforces case-insensitive uniqueness via `idx_users_email_lower ON public.users (LOWER(email))`; idempotent SQL seeds should use `WHERE NOT EXISTS (... LOWER(existing.email) = LOWER(s.email))` rather than single-paren `ON CONFLICT (LOWER(email))`.
-4. **Windows PowerShell & Local Tooling Constraints:**
+5. **Windows PowerShell & Local Tooling Constraints:**
    * Bare `npm` fails in Windows PowerShell (`npm.ps1` blocked by Execution Policy)—always invoke **`npm.cmd`** (and **`npx.cmd`**).
    * Windows PowerShell 5.1 does not support `&&` statement chaining—use `;` instead.
    * Vite/Rollup on Windows occasionally throws a transient `EPERM: operation not permitted, mkdir '.../frontend/dist/assets'` during `npm.cmd run build`; re-running the exact build command resolves it.
@@ -208,6 +214,5 @@ npm.cmd run dev     # Starts Vite on http://localhost:5173
 
 ## 9. Remaining Roadmap
 
-1. **Verify Live Auth & API on Render:** Confirm Render deploy succeeds after pushing to `main`, and verify login, RBAC enforcement, and inspection/work-order mutations against the live API.
-2. **MapLibre GL JS Roanoke Map View:** Replace `MapPlaceholder` with an interactive MapLibre vector map using a local OpenMapTiles Style JSON (`openmaptiles.json` + free public glyphs/sprites), rendering `/api/assets/geojson` points with click-to-inspect drawers, inspection/work-order logging, click-to-place asset creation, and RBAC-gated actions driven by the signed-in user.
-3. **Firebase Hosting (Spark) & GitHub Actions CI/CD:** Add `firebase.json` and `.github/workflows/` to deploy `frontend/dist` to Firebase Spark, and update `CORS_ORIGINS` on Render with the Firebase domain.
+1. **Production Firebase & Render Polish:** Confirm `CORS_ORIGINS` (`https://asset-management-8de16.web.app,https://asset-management-8de16.firebaseapp.com`) on Render and `FIREBASE_SERVICE_ACCOUNT_ASSET_MANAGEMENT_8DE16` in GitHub Secrets, then verify the live hosted app end-to-end across Admin, Supervisor, Inspector, and Viewer accounts.
+2. **Optional Enhancements:** Custom domain or additional asset types/geometry support (`LineString` / `Polygon`) if needed later.

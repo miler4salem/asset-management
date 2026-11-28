@@ -16,6 +16,9 @@ dist/
 .env.local
 .env.*.local
 
+# Firebase CLI cache
+.firebase/
+
 # OS / Editor
 .DS_Store
 Thumbs.db

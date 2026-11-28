@@ -1,0 +1,1403 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Crosshair,
+  Download,
+  Filter,
+  Layers,
+  MapPin,
+  Navigation,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+} from "lucide-react";
+import * as maplibregl from "maplibre-gl";
+import type {
+  ExpressionSpecification,
+  GeoJSONSource,
+  MapLayerMouseEvent,
+} from "maplibre-gl";
+import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
+import "maplibre-gl/dist/maplibre-gl.css";
+
+maplibregl.setWorkerUrl(maplibreWorkerUrl);
+import {
+  createAsset,
+  deleteAsset,
+  downloadAssetsExport,
+  fetchAssetDetail,
+  fetchAssetsGeoJson,
+  fetchMetricsSummary,
+  fetchNearbyAssets,
+  updateAsset,
+} from "../../api/gis";
+import {
+  buildRoanokeBasemapStyle,
+  type BasemapTheme,
+} from "../../config/basemapStyle";
+import { DEFAULT_VIEWPORT } from "../../config/map";
+import type { AssetType, AuthUser } from "../../types/admin";
+import type {
+  AssetCreateInput,
+  AssetDetail,
+  AssetFeatureCollection,
+  AssetFilterParams,
+  AssetGeoJsonFeature,
+  AssetStatus,
+  AssetUpdateInput,
+  MetricsSummary,
+} from "../../types/gis";
+import { AssetDetailDrawer } from "./AssetDetailDrawer";
+import { AssetFormModal } from "./AssetFormModal";
+
+interface MapViewProps {
+  assetTypes: AssetType[];
+  currentUser: AuthUser;
+  onNotify: (kind: "success" | "error", text: string) => void;
+  onRefreshAssetTypes: () => Promise<void>;
+}
+
+type ColorMode = "type" | "condition";
+type InteractionMode = "inspect" | "place" | "nearby";
+type ConditionBucket = "all" | "poor" | "fair" | "good";
+
+const EMPTY_FC: AssetFeatureCollection = {
+  type: "FeatureCollection",
+  features: [],
+};
+
+const TYPE_COLOR_EXPR: ExpressionSpecification = [
+  "coalesce",
+  ["get", "asset_type_color"],
+  "#3b82f6",
+];
+
+const CONDITION_COLOR_EXPR: ExpressionSpecification = [
+  "match",
+  ["coalesce", ["get", "condition_score"], 0],
+  5,
+  "#10b981",
+  4,
+  "#22c55e",
+  3,
+  "#f59e0b",
+  2,
+  "#f97316",
+  1,
+  "#ef4444",
+  "#94a3b8",
+];
+
+const CONDITION_LEGEND = [
+  { label: "5 · Excellent", color: "#10b981" },
+  { label: "4 · Good", color: "#22c55e" },
+  { label: "3 · Fair", color: "#f59e0b" },
+  { label: "2 · Poor", color: "#f97316" },
+  { label: "1 · Critical", color: "#ef4444" },
+  { label: "Uninspected", color: "#94a3b8" },
+];
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function createCircleFeatureCollection(
+  lon: number,
+  lat: number,
+  radiusMeters: number,
+  steps = 64,
+): Parameters<GeoJSONSource["setData"]>[0] {
+  const coords: Array<[number, number]> = [];
+  const latRad = (lat * Math.PI) / 180;
+  const metersPerDegLat = 111_320;
+  const metersPerDegLon = 111_320 * Math.max(0.1, Math.cos(latRad));
+
+  for (let i = 0; i <= steps; i++) {
+    const angle = (i / steps) * 2 * Math.PI;
+    const dx = (radiusMeters * Math.cos(angle)) / metersPerDegLon;
+    const dy = (radiusMeters * Math.sin(angle)) / metersPerDegLat;
+    coords.push([lon + dx, lat + dy]);
+  }
+
+  return {
+    type: "FeatureCollection",
+    features: [
+      {
+        type: "Feature",
+        geometry: {
+          type: "Polygon",
+          coordinates: [coords],
+        },
+        properties: {},
+      },
+    ],
+  };
+}
+
+export function MapView({
+  assetTypes,
+  currentUser,
+  onNotify,
+  onRefreshAssetTypes,
+}: MapViewProps) {
+  const canWriteAssets = currentUser.permissions.includes("assets:write");
+  const canExportData = currentUser.permissions.includes("data:export");
+
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const hoverPopupRef = useRef<maplibregl.Popup | null>(null);
+
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [basemapTheme, setBasemapTheme] = useState<BasemapTheme>("street");
+  const [colorMode, setColorMode] = useState<ColorMode>("type");
+  const [interactionMode, setInteractionMode] =
+    useState<InteractionMode>("inspect");
+
+  // Filter state
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [selectedTypeCode, setSelectedTypeCode] = useState<string>("all");
+  const [selectedStatus, setSelectedStatus] = useState<string>("all");
+  const [conditionBucket, setConditionBucket] =
+    useState<ConditionBucket>("all");
+  const [bboxFilter, setBboxFilter] = useState<string | null>(null);
+
+  // Nearby search state
+  const [nearbyRadiusM, setNearbyRadiusM] = useState<number>(250);
+  const [nearbyPoint, setNearbyPoint] = useState<[number, number] | null>(null);
+  const [nearbyFeatures, setNearbyFeatures] = useState<AssetGeoJsonFeature[]>(
+    [],
+  );
+  const [loadingNearby, setLoadingNearby] = useState(false);
+
+  // Map data + selection
+  const [geoJson, setGeoJson] = useState<AssetFeatureCollection>(EMPTY_FC);
+  const [loadingMapData, setLoadingMapData] = useState(true);
+  const [metrics, setMetrics] = useState<MetricsSummary | null>(null);
+
+  const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
+  const [selectedAsset, setSelectedAsset] = useState<AssetDetail | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+
+  // Asset Create/Edit Modal state
+  const [formModalOpen, setFormModalOpen] = useState(false);
+  const [formMode, setFormMode] = useState<"create" | "edit">("create");
+  const [draftCoords, setDraftCoords] = useState<[number, number] | null>(null);
+  const [editingAsset, setEditingAsset] = useState<AssetDetail | null>(null);
+  const [exporting, setExporting] = useState<"geojson" | "csv" | null>(null);
+
+  // Refs to avoid stale closures in MapLibre event listeners
+  const geoJsonRef = useRef<AssetFeatureCollection>(geoJson);
+  geoJsonRef.current = geoJson;
+  const colorModeRef = useRef<ColorMode>(colorMode);
+  colorModeRef.current = colorMode;
+  const selectedAssetIdRef = useRef<string | null>(selectedAssetId);
+  selectedAssetIdRef.current = selectedAssetId;
+  const interactionModeRef = useRef<InteractionMode>(interactionMode);
+  interactionModeRef.current = interactionMode;
+  const nearbyRadiusRef = useRef<number>(nearbyRadiusM);
+  nearbyRadiusRef.current = nearbyRadiusM;
+  const nearbyPointRef = useRef<[number, number] | null>(nearbyPoint);
+  nearbyPointRef.current = nearbyPoint;
+  const draftCoordsRef = useRef<[number, number] | null>(draftCoords);
+  draftCoordsRef.current = draftCoords;
+  const selectedTypeCodeRef = useRef<string>(selectedTypeCode);
+  selectedTypeCodeRef.current = selectedTypeCode;
+  const selectedStatusRef = useRef<string>(selectedStatus);
+  selectedStatusRef.current = selectedStatus;
+
+  // Debounce text search
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  // Escape cancels Place or Nearby mode
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && interactionModeRef.current !== "inspect") {
+        setInteractionMode("inspect");
+        setDraftCoords(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const activeFilters = useMemo<AssetFilterParams>(() => {
+    const params: AssetFilterParams = {};
+    if (bboxFilter) params.bbox = bboxFilter;
+    if (selectedTypeCode !== "all") params.type = selectedTypeCode;
+    if (selectedStatus !== "all") {
+      params.status = selectedStatus as AssetStatus;
+    }
+    if (conditionBucket === "poor") {
+      params.min_condition = 1;
+      params.max_condition = 2;
+    } else if (conditionBucket === "fair") {
+      params.min_condition = 3;
+      params.max_condition = 3;
+    } else if (conditionBucket === "good") {
+      params.min_condition = 4;
+      params.max_condition = 5;
+    }
+    if (debouncedSearch) params.search = debouncedSearch;
+    return params;
+  }, [
+    bboxFilter,
+    selectedTypeCode,
+    selectedStatus,
+    conditionBucket,
+    debouncedSearch,
+  ]);
+
+  const loadGeoJson = useCallback(async () => {
+    setLoadingMapData(true);
+    try {
+      const collection = await fetchAssetsGeoJson(activeFilters);
+      setGeoJson(collection);
+    } catch (error) {
+      onNotify(
+        "error",
+        error instanceof Error ? error.message : "Failed to load map assets.",
+      );
+    } finally {
+      setLoadingMapData(false);
+    }
+  }, [activeFilters, onNotify]);
+
+  const loadMetrics = useCallback(async () => {
+    try {
+      const summary = await fetchMetricsSummary();
+      setMetrics(summary);
+    } catch {
+      // Non-blocking KPI summary fetch
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadGeoJson();
+  }, [loadGeoJson]);
+
+  useEffect(() => {
+    void loadMetrics();
+  }, [loadMetrics]);
+
+  const openAssetById = useCallback(
+    async (assetId: string) => {
+      setSelectedAssetId(assetId);
+      setLoadingDetail(true);
+      try {
+        const detail = await fetchAssetDetail(assetId);
+        setSelectedAsset(detail);
+      } catch (error) {
+        onNotify(
+          "error",
+          error instanceof Error
+            ? error.message
+            : "Could not load asset details.",
+        );
+      } finally {
+        setLoadingDetail(false);
+      }
+    },
+    [onNotify],
+  );
+
+  const runNearbyLookup = useCallback(
+    async (lon: number, lat: number, radiusM: number) => {
+      setNearbyPoint([lon, lat]);
+      setLoadingNearby(true);
+      try {
+        const result = await fetchNearbyAssets(lon, lat, radiusM, {
+          type:
+            selectedTypeCodeRef.current !== "all"
+              ? selectedTypeCodeRef.current
+              : undefined,
+          status:
+            selectedStatusRef.current !== "all"
+              ? (selectedStatusRef.current as AssetStatus)
+              : undefined,
+        });
+        setNearbyFeatures(result.features);
+      } catch (error) {
+        onNotify(
+          "error",
+          error instanceof Error
+            ? error.message
+            : "Nearby spatial query failed.",
+        );
+      } finally {
+        setLoadingNearby(false);
+      }
+    },
+    [onNotify],
+  );
+
+  const syncCustomSourcesAndLayers = useCallback((map: maplibregl.Map) => {
+    if (!map.getSource("nearby-radius")) {
+      map.addSource("nearby-radius", {
+        type: "geojson",
+        data: nearbyPointRef.current
+          ? createCircleFeatureCollection(
+              nearbyPointRef.current[0],
+              nearbyPointRef.current[1],
+              nearbyRadiusRef.current,
+            )
+          : (EMPTY_FC as unknown as Parameters<GeoJSONSource["setData"]>[0]),
+      });
+    }
+    if (!map.getLayer("nearby-radius-fill")) {
+      map.addLayer({
+        id: "nearby-radius-fill",
+        type: "fill",
+        source: "nearby-radius",
+        paint: {
+          "fill-color": "#0ea5e9",
+          "fill-opacity": 0.12,
+        },
+      });
+    }
+    if (!map.getLayer("nearby-radius-line")) {
+      map.addLayer({
+        id: "nearby-radius-line",
+        type: "line",
+        source: "nearby-radius",
+        paint: {
+          "line-color": "#0284c7",
+          "line-width": 2,
+          "line-dasharray": [3, 2],
+        },
+      });
+    }
+
+    if (!map.getSource("roanoke-assets")) {
+      map.addSource("roanoke-assets", {
+        type: "geojson",
+        data: geoJsonRef.current as unknown as Parameters<
+          GeoJSONSource["setData"]
+        >[0],
+      });
+    }
+
+    if (!map.getLayer("assets-attention-halo")) {
+      map.addLayer({
+        id: "assets-attention-halo",
+        type: "circle",
+        source: "roanoke-assets",
+        filter: [
+          "any",
+          ["==", ["get", "status"], "needs_repair"],
+          ["==", ["get", "status"], "out_of_service"],
+          [">", ["get", "open_work_order_count"], 0],
+        ],
+        paint: {
+          "circle-radius": 13,
+          "circle-color": "#f59e0b",
+          "circle-opacity": 0.24,
+          "circle-stroke-width": 1.5,
+          "circle-stroke-color": "#d97706",
+          "circle-stroke-opacity": 0.65,
+        },
+      });
+    }
+
+    if (!map.getLayer("assets-selected-ring")) {
+      map.addLayer({
+        id: "assets-selected-ring",
+        type: "circle",
+        source: "roanoke-assets",
+        filter: ["==", ["get", "id"], selectedAssetIdRef.current ?? ""],
+        paint: {
+          "circle-radius": 15,
+          "circle-color": "rgba(15, 23, 42, 0.12)",
+          "circle-stroke-width": 3,
+          "circle-stroke-color": "#0f172a",
+        },
+      });
+    }
+
+    if (!map.getLayer("assets-points")) {
+      map.addLayer({
+        id: "assets-points",
+        type: "circle",
+        source: "roanoke-assets",
+        paint: {
+          "circle-radius": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            11,
+            6,
+            15,
+            9,
+          ],
+          "circle-color":
+            colorModeRef.current === "condition"
+              ? CONDITION_COLOR_EXPR
+              : TYPE_COLOR_EXPR,
+          "circle-stroke-width": 2,
+          "circle-stroke-color": "#ffffff",
+        },
+      });
+    }
+
+    if (!map.getLayer("assets-labels")) {
+      map.addLayer({
+        id: "assets-labels",
+        type: "symbol",
+        source: "roanoke-assets",
+        minzoom: 14,
+        layout: {
+          "text-field": ["get", "asset_tag"],
+          "text-font": ["Noto Sans Bold"],
+          "text-size": 10.5,
+          "text-offset": [0, 1.35],
+          "text-anchor": "top",
+        },
+        paint: {
+          "text-color": "#0f172a",
+          "text-halo-color": "#ffffff",
+          "text-halo-width": 1.5,
+        },
+      });
+    }
+
+    if (!map.getSource("draft-pin")) {
+      map.addSource("draft-pin", {
+        type: "geojson",
+        data: (draftCoordsRef.current
+          ? {
+              type: "FeatureCollection",
+              features: [
+                {
+                  type: "Feature",
+                  geometry: {
+                    type: "Point",
+                    coordinates: draftCoordsRef.current,
+                  },
+                  properties: {},
+                },
+              ],
+            }
+          : EMPTY_FC) as unknown as Parameters<GeoJSONSource["setData"]>[0],
+      });
+    }
+    if (!map.getLayer("draft-pin-layer")) {
+      map.addLayer({
+        id: "draft-pin-layer",
+        type: "circle",
+        source: "draft-pin",
+        paint: {
+          "circle-radius": 9,
+          "circle-color": "#0284c7",
+          "circle-stroke-width": 3,
+          "circle-stroke-color": "#ffffff",
+        },
+      });
+    }
+  }, []);
+
+  // Initialize MapLibre GL JS once
+  useEffect(() => {
+    const container = mapContainerRef.current;
+    if (!container || mapRef.current) return;
+
+    const map = new maplibregl.Map({
+      container,
+      style: buildRoanokeBasemapStyle("street"),
+      center: [DEFAULT_VIEWPORT.longitude, DEFAULT_VIEWPORT.latitude],
+      zoom: DEFAULT_VIEWPORT.zoom,
+      attributionControl: false,
+    });
+
+    map.addControl(new maplibregl.NavigationControl(), "top-right");
+    map.addControl(
+      new maplibregl.ScaleControl({ unit: "imperial" }),
+      "bottom-right",
+    );
+    map.addControl(
+      new maplibregl.AttributionControl({ compact: false }),
+      "bottom-right",
+    );
+
+    const popup = new maplibregl.Popup({
+      closeButton: false,
+      closeOnClick: false,
+      offset: 12,
+    });
+    hoverPopupRef.current = popup;
+
+    map.on("style.load", () => {
+      syncCustomSourcesAndLayers(map);
+    });
+
+    map.on("error", (event) => {
+      const msg = event.error?.message ?? "";
+      if (msg.toLowerCase().includes("abort")) return;
+      console.error("MapLibre error:", event.error ?? event);
+    });
+
+    map.on("mouseenter", "assets-points", (event: MapLayerMouseEvent) => {
+      if (interactionModeRef.current !== "inspect") return;
+      map.getCanvas().style.cursor = "pointer";
+      const feature = event.features?.[0];
+      if (!feature || feature.geometry.type !== "Point") return;
+      const props = feature.properties as Record<string, unknown>;
+      const coords = feature.geometry.coordinates as [number, number];
+      const cond =
+        props.condition_score !== null && props.condition_score !== undefined
+          ? `${props.condition_score}/5`
+          : "Uninspected";
+      popup
+        .setLngLat(coords)
+        .setHTML(
+          `<div style="font-family:system-ui,sans-serif;font-size:12px;line-height:1.4;">
+            <div style="font-weight:600;color:#0f172a;">${escapeHtml(String(props.asset_tag ?? ""))} · ${escapeHtml(String(props.name ?? ""))}</div>
+            <div style="color:#475569;margin-top:2px;">${escapeHtml(String(props.asset_type_label ?? ""))} · Cond: ${escapeHtml(cond)}</div>
+          </div>`,
+        )
+        .addTo(map);
+    });
+
+    map.on("mouseleave", "assets-points", () => {
+      if (interactionModeRef.current === "inspect") {
+        map.getCanvas().style.cursor = "";
+      }
+      popup.remove();
+    });
+
+    map.on("click", (event: MapLayerMouseEvent) => {
+      const mode = interactionModeRef.current;
+      const lngLat: [number, number] = [event.lngLat.lng, event.lngLat.lat];
+
+      if (mode === "place") {
+        setDraftCoords(lngLat);
+        setFormMode("create");
+        setEditingAsset(null);
+        setFormModalOpen(true);
+        setInteractionMode("inspect");
+        return;
+      }
+
+      if (mode === "nearby") {
+        void runNearbyLookup(lngLat[0], lngLat[1], nearbyRadiusRef.current);
+        return;
+      }
+
+      const hits = map.queryRenderedFeatures(event.point, {
+        layers: ["assets-points"],
+      });
+      const hitId = hits[0]?.properties?.id;
+      if (typeof hitId === "string" && hitId) {
+        void openAssetById(hitId);
+      }
+    });
+
+    mapRef.current = map;
+
+    return () => {
+      popup.remove();
+      map.remove();
+      mapRef.current = null;
+    };
+  }, [openAssetById, runNearbyLookup, syncCustomSourcesAndLayers]);
+
+  // Update map cursor based on interaction mode
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    map.getCanvas().style.cursor =
+      interactionMode === "place" || interactionMode === "nearby"
+        ? "crosshair"
+        : "";
+    if (interactionMode !== "inspect") {
+      hoverPopupRef.current?.remove();
+    }
+  }, [interactionMode]);
+
+  // Switch basemap theme only after initial mount
+  const basemapMountedRef = useRef(false);
+  useEffect(() => {
+    if (!basemapMountedRef.current) {
+      basemapMountedRef.current = true;
+      return;
+    }
+    const map = mapRef.current;
+    if (!map) return;
+    map.setStyle(buildRoanokeBasemapStyle(basemapTheme));
+  }, [basemapTheme]);
+
+  // Push GeoJSON updates into source
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const source = map.getSource("roanoke-assets") as
+      | GeoJSONSource
+      | undefined;
+    if (source) {
+      source.setData(
+        geoJson as unknown as Parameters<GeoJSONSource["setData"]>[0],
+      );
+    }
+  }, [geoJson]);
+
+  // Update paint color mode
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.getLayer("assets-points")) return;
+    map.setPaintProperty(
+      "assets-points",
+      "circle-color",
+      colorMode === "condition" ? CONDITION_COLOR_EXPR : TYPE_COLOR_EXPR,
+    );
+  }, [colorMode]);
+
+  // Update selected highlight filter
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.getLayer("assets-selected-ring")) return;
+    map.setFilter("assets-selected-ring", [
+      "==",
+      ["get", "id"],
+      selectedAssetId ?? "",
+    ]);
+  }, [selectedAssetId]);
+
+  // Update draft placement pin
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const source = map.getSource("draft-pin") as GeoJSONSource | undefined;
+    if (!source) return;
+    source.setData(
+      (draftCoords
+        ? {
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                geometry: { type: "Point", coordinates: draftCoords },
+                properties: {},
+              },
+            ],
+          }
+        : EMPTY_FC) as unknown as Parameters<GeoJSONSource["setData"]>[0],
+    );
+  }, [draftCoords]);
+
+  // Update nearby radius circle
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const source = map.getSource("nearby-radius") as GeoJSONSource | undefined;
+    if (!source) return;
+    source.setData(
+      nearbyPoint
+        ? createCircleFeatureCollection(
+            nearbyPoint[0],
+            nearbyPoint[1],
+            nearbyRadiusM,
+          )
+        : (EMPTY_FC as unknown as Parameters<GeoJSONSource["setData"]>[0]),
+    );
+  }, [nearbyPoint, nearbyRadiusM]);
+
+  // Resize MapLibre canvas when sidebar or drawer opens/closes
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      mapRef.current?.resize();
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [sidebarOpen, selectedAssetId]);
+
+  const handleApplyCurrentBounds = () => {
+    const map = mapRef.current;
+    if (!map) return;
+    const b = map.getBounds();
+    const bbox = [
+      b.getWest().toFixed(6),
+      b.getSouth().toFixed(6),
+      b.getEast().toFixed(6),
+      b.getNorth().toFixed(6),
+    ].join(",");
+    setBboxFilter(bbox);
+  };
+
+  const handleClearFilters = () => {
+    setSearchInput("");
+    setDebouncedSearch("");
+    setSelectedTypeCode("all");
+    setSelectedStatus("all");
+    setConditionBucket("all");
+    setBboxFilter(null);
+    setNearbyPoint(null);
+    setNearbyFeatures([]);
+    if (interactionMode === "nearby") {
+      setInteractionMode("inspect");
+    }
+  };
+
+  const handleResetView = () => {
+    mapRef.current?.flyTo({
+      center: [DEFAULT_VIEWPORT.longitude, DEFAULT_VIEWPORT.latitude],
+      zoom: DEFAULT_VIEWPORT.zoom,
+      duration: 600,
+    });
+  };
+
+  const handleRefreshAll = async () => {
+    await Promise.all([loadGeoJson(), loadMetrics()]);
+    if (selectedAssetId) {
+      await openAssetById(selectedAssetId);
+    }
+  };
+
+  const handleCreateAssetSubmit = async (input: AssetCreateInput) => {
+    const created = await createAsset(input);
+    setDraftCoords(null);
+    setSelectedAssetId(created.id);
+    setSelectedAsset(created);
+    await Promise.all([loadGeoJson(), loadMetrics(), onRefreshAssetTypes()]);
+    onNotify("success", `Created asset ${created.asset_tag} (${created.name}).`);
+  };
+
+  const handleUpdateAssetSubmit = async (
+    assetId: string,
+    input: AssetUpdateInput,
+  ) => {
+    const updated = await updateAsset(assetId, input);
+    setSelectedAsset(updated);
+    await Promise.all([loadGeoJson(), loadMetrics(), onRefreshAssetTypes()]);
+    onNotify("success", `Updated asset ${updated.asset_tag}.`);
+  };
+
+  const handleDeleteAsset = async (asset: AssetDetail) => {
+    try {
+      await deleteAsset(asset.id);
+      setSelectedAssetId(null);
+      setSelectedAsset(null);
+      await Promise.all([loadGeoJson(), loadMetrics(), onRefreshAssetTypes()]);
+      onNotify("success", `Deleted asset ${asset.asset_tag}.`);
+    } catch (error) {
+      onNotify(
+        "error",
+        error instanceof Error ? error.message : "Failed to delete asset.",
+      );
+    }
+  };
+
+  const handleRefreshAssetAfterChildMutation = async (assetId: string) => {
+    await Promise.all([openAssetById(assetId), loadGeoJson(), loadMetrics()]);
+  };
+
+  const handleExport = async (format: "geojson" | "csv") => {
+    setExporting(format);
+    try {
+      await downloadAssetsExport(format, activeFilters);
+      onNotify("success", `Downloaded ${format.toUpperCase()} export.`);
+    } catch (error) {
+      onNotify(
+        "error",
+        error instanceof Error ? error.message : "Export failed.",
+      );
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const activeAssetTypes = useMemo(
+    () => assetTypes.filter((item) => item.is_active),
+    [assetTypes],
+  );
+
+  return (
+    <div className="flex flex-col">
+      {/* KPI Summary Strip */}
+      <div className="border-b border-slate-200 bg-white px-4 py-2.5 sm:px-6">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
+          <div className="grid flex-1 grid-cols-2 gap-2 sm:grid-cols-5">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
+              <div className="text-[11px] font-medium text-slate-500">
+                Visible / Total Assets
+              </div>
+              <div className="text-sm font-semibold text-slate-900">
+                {geoJson.features.length}
+                <span className="text-xs font-normal text-slate-500">
+                  {" "}
+                  / {metrics ? metrics.total_assets : "—"}
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
+              <div className="text-[11px] font-medium text-slate-500">
+                Needs Attention
+              </div>
+              <div className="text-sm font-semibold text-amber-700">
+                {metrics ? metrics.assets_needing_attention : "—"}
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
+              <div className="text-[11px] font-medium text-slate-500">
+                Avg Condition
+              </div>
+              <div className="text-sm font-semibold text-slate-900">
+                {metrics?.average_condition_score !== null &&
+                metrics?.average_condition_score !== undefined
+                  ? `${metrics.average_condition_score.toFixed(2)} / 5`
+                  : "—"}
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
+              <div className="text-[11px] font-medium text-slate-500">
+                Open Work Orders
+              </div>
+              <div className="text-sm font-semibold text-slate-900">
+                {metrics
+                  ? metrics.work_orders.open + metrics.work_orders.in_progress
+                  : "—"}
+                {metrics && metrics.work_orders.overdue > 0 && (
+                  <span className="ml-1.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                    {metrics.work_orders.overdue} overdue
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
+              <div className="text-[11px] font-medium text-slate-500">
+                Open Est. Cost
+              </div>
+              <div className="text-sm font-semibold text-slate-900">
+                {metrics
+                  ? `$${metrics.work_orders.total_open_estimated_cost.toLocaleString()}`
+                  : "—"}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Split Map Workspace */}
+      <div className="relative flex h-[calc(100vh-134px)] min-h-[560px] w-full overflow-hidden bg-slate-100">
+        {/* Collapsible Left Spatial & Filter Panel */}
+        {sidebarOpen && (
+          <aside className="flex w-72 shrink-0 flex-col border-r border-slate-200 bg-white">
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+              <div className="flex items-center gap-2 text-xs font-semibold tracking-wide text-slate-700 uppercase">
+                <Filter className="h-3.5 w-3.5 text-slate-500" />
+                Filters &amp; Spatial Tools
+              </div>
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(false)}
+                title="Collapse sidebar"
+                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <PanelLeftClose className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-5 overflow-y-auto p-4">
+              {/* Search */}
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Search Tag or Name
+                </label>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    placeholder="e.g. HYD-001 or Campbell..."
+                    className="w-full rounded-lg border border-slate-300 py-1.5 pr-3 pl-8 text-xs focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Asset Types */}
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="text-xs font-medium text-slate-700">
+                    Asset Type
+                  </span>
+                  {selectedTypeCode !== "all" && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTypeCode("all")}
+                      className="text-[11px] text-sky-700 hover:underline"
+                    >
+                      All
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTypeCode("all")}
+                    className={`rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                      selectedTypeCode === "all"
+                        ? "border-slate-900 bg-slate-900 text-white"
+                        : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    All Types
+                  </button>
+                  {activeAssetTypes.map((type) => {
+                    const active = selectedTypeCode === type.code;
+                    return (
+                      <button
+                        key={type.id}
+                        type="button"
+                        onClick={() =>
+                          setSelectedTypeCode(active ? "all" : type.code)
+                        }
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                          active
+                            ? "border-slate-900 bg-slate-900 text-white"
+                            : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: type.color }}
+                        />
+                        {type.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Status & Condition */}
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Status
+                  </label>
+                  <select
+                    value={selectedStatus}
+                    onChange={(e) => setSelectedStatus(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+                  >
+                    <option value="all">All</option>
+                    <option value="active">Active</option>
+                    <option value="needs_repair">Needs Repair</option>
+                    <option value="out_of_service">Out of Service</option>
+                    <option value="retired">Retired</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Condition
+                  </label>
+                  <select
+                    value={conditionBucket}
+                    onChange={(e) =>
+                      setConditionBucket(e.target.value as ConditionBucket)
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+                  >
+                    <option value="all">All</option>
+                    <option value="poor">Poor (1–2)</option>
+                    <option value="fair">Fair (3)</option>
+                    <option value="good">Good (4–5)</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Spatial BBox Filter */}
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                <div className="text-xs font-semibold text-slate-800">
+                  Viewport Spatial Filter
+                </div>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleApplyCurrentBounds}
+                    className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    {bboxFilter ? "Update View BBox" : "Filter to View"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearFilters}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                  >
+                    Clear
+                  </button>
+                </div>
+                {bboxFilter && (
+                  <div className="text-[11px] text-sky-700">
+                    Active PostGIS ST_Intersects bbox filter
+                  </div>
+                )}
+              </div>
+
+              {/* Nearby Search */}
+              <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                    <Crosshair className="h-3.5 w-3.5 text-sky-600" />
+                    Nearby Search
+                  </span>
+                  <select
+                    value={nearbyRadiusM}
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      setNearbyRadiusM(next);
+                      if (nearbyPoint) {
+                        void runNearbyLookup(
+                          nearbyPoint[0],
+                          nearbyPoint[1],
+                          next,
+                        );
+                      }
+                    }}
+                    className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-700"
+                  >
+                    <option value={100}>100 m</option>
+                    <option value={250}>250 m</option>
+                    <option value={500}>500 m</option>
+                    <option value={1000}>1000 m</option>
+                  </select>
+                </div>
+
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setInteractionMode((prev) =>
+                        prev === "nearby" ? "inspect" : "nearby",
+                      )
+                    }
+                    className={`flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                      interactionMode === "nearby"
+                        ? "border-sky-600 bg-sky-600 text-white"
+                        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    {interactionMode === "nearby"
+                      ? "Click Map Point..."
+                      : "Pick Search Center"}
+                  </button>
+                  {nearbyPoint && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNearbyPoint(null);
+                        setNearbyFeatures([]);
+                      }}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-100"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                {loadingNearby ? (
+                  <p className="text-[11px] text-slate-500">
+                    Querying ST_DWithin...
+                  </p>
+                ) : nearbyPoint ? (
+                  nearbyFeatures.length === 0 ? (
+                    <p className="text-[11px] text-slate-500">
+                      No assets within {nearbyRadiusM} m.
+                    </p>
+                  ) : (
+                    <ul className="max-h-40 space-y-1 overflow-y-auto">
+                      {nearbyFeatures.map((feat) => (
+                        <li key={feat.properties.id}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              mapRef.current?.flyTo({
+                                center: feat.geometry.coordinates,
+                                zoom: 16,
+                                duration: 500,
+                              });
+                              void openAssetById(feat.properties.id);
+                            }}
+                            className="flex w-full items-center justify-between rounded-md border border-slate-200 bg-white px-2 py-1.5 text-left text-[11px] hover:bg-sky-50"
+                          >
+                            <span className="truncate font-medium text-slate-800">
+                              {feat.properties.asset_tag} ·{" "}
+                              {feat.properties.name}
+                            </span>
+                            <span className="ml-2 shrink-0 font-mono text-sky-700">
+                              {feat.properties.distance_m?.toFixed(0)}m
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    Runs PostGIS ST_DWithin meter-radius search around a clicked
+                    point.
+                  </p>
+                )}
+              </div>
+
+              {/* Export Controls (RBAC-gated) */}
+              {canExportData && (
+                <div className="space-y-2 border-t border-slate-200 pt-3">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                    <Download className="h-3.5 w-3.5 text-slate-500" />
+                    Export Filtered Assets
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={exporting !== null}
+                      onClick={() => void handleExport("geojson")}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      {exporting === "geojson" ? "Exporting..." : "GeoJSON"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exporting !== null}
+                      onClick={() => void handleExport("csv")}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      {exporting === "csv" ? "Exporting..." : "CSV"}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
+
+        {/* Map Canvas Container */}
+        <div className="relative flex-1">
+          <div ref={mapContainerRef} className="h-full w-full" />
+
+          {/* Top-Left Floating Map Toolbar */}
+          <div className="pointer-events-none absolute top-3 left-3 right-14 z-10 flex flex-wrap items-center gap-2">
+            {!sidebarOpen && (
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                className="pointer-events-auto inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-800 shadow-sm backdrop-blur hover:bg-white"
+              >
+                <PanelLeftOpen className="h-3.5 w-3.5" />
+                Filters
+              </button>
+            )}
+
+            <div className="pointer-events-auto inline-flex rounded-lg border border-slate-200 bg-white/95 p-0.5 shadow-sm backdrop-blur">
+              <button
+                type="button"
+                onClick={() => setColorMode("type")}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                  colorMode === "type"
+                    ? "bg-slate-900 text-white"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Layers className="h-3 w-3" />
+                By Type
+              </button>
+              <button
+                type="button"
+                onClick={() => setColorMode("condition")}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                  colorMode === "condition"
+                    ? "bg-slate-900 text-white"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                By Condition
+              </button>
+            </div>
+
+            <div className="pointer-events-auto inline-flex rounded-lg border border-slate-200 bg-white/95 p-0.5 shadow-sm backdrop-blur">
+              <button
+                type="button"
+                onClick={() => setBasemapTheme("street")}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                  basemapTheme === "street"
+                    ? "bg-slate-900 text-white"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Street
+              </button>
+              <button
+                type="button"
+                onClick={() => setBasemapTheme("light")}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                  basemapTheme === "light"
+                    ? "bg-slate-900 text-white"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Light
+              </button>
+            </div>
+
+            {canWriteAssets && (
+              <button
+                type="button"
+                onClick={() =>
+                  setInteractionMode((prev) =>
+                    prev === "place" ? "inspect" : "place",
+                  )
+                }
+                className={`pointer-events-auto inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition ${
+                  interactionMode === "place"
+                    ? "border-sky-600 bg-sky-600 text-white"
+                    : "border-slate-200 bg-white/95 text-slate-900 hover:bg-white"
+                }`}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {interactionMode === "place"
+                  ? "Click Map to Place (Esc to cancel)"
+                  : "Place Asset"}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleResetView}
+              title="Reset Roanoke viewport"
+              className="pointer-events-auto inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white/95 px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm backdrop-blur hover:bg-white"
+            >
+              <Navigation className="h-3.5 w-3.5" />
+              Roanoke
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleRefreshAll()}
+              title="Refresh map & metrics"
+              className="pointer-events-auto inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white/95 px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm backdrop-blur hover:bg-white"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loadingMapData ? "animate-spin" : ""}`}
+              />
+            </button>
+          </div>
+
+          {/* Interactive Mode Banner */}
+          {interactionMode !== "inspect" && (
+            <div className="pointer-events-none absolute top-14 left-1/2 z-10 -translate-x-1/2">
+              <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-sky-200 bg-sky-50 px-4 py-1.5 text-xs font-medium text-sky-900 shadow-md">
+                <MapPin className="h-3.5 w-3.5 text-sky-600" />
+                <span>
+                  {interactionMode === "place"
+                    ? "Click anywhere on the map to place the new asset"
+                    : `Click anywhere on the map to search within ${nearbyRadiusM} m`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setInteractionMode("inspect")}
+                  className="ml-1 inline-flex items-center gap-0.5 rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  <RotateCcw className="h-3 w-3" /> Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Bottom-Left Legend */}
+          <div className="pointer-events-auto absolute bottom-3 left-3 z-10 max-w-[230px] rounded-xl border border-slate-200 bg-white/95 p-3 shadow-sm backdrop-blur">
+            <div className="mb-1.5 text-[11px] font-semibold tracking-wide text-slate-600 uppercase">
+              {colorMode === "condition" ? "Condition Score" : "Asset Types"}
+            </div>
+            <div className="space-y-1">
+              {colorMode === "condition"
+                ? CONDITION_LEGEND.map((item) => (
+                    <div
+                      key={item.label}
+                      className="flex items-center gap-2 text-[11px] text-slate-700"
+                    >
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-slate-200"
+                        style={{ backgroundColor: item.color }}
+                      />
+                      <span>{item.label}</span>
+                    </div>
+                  ))
+                : activeAssetTypes.map((type) => (
+                    <div
+                      key={type.id}
+                      className="flex items-center justify-between gap-2 text-[11px] text-slate-700"
+                    >
+                      <div className="flex items-center gap-2 truncate">
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-slate-200"
+                          style={{ backgroundColor: type.color }}
+                        />
+                        <span className="truncate">{type.label}</span>
+                      </div>
+                      <span className="font-mono text-[10px] text-slate-400">
+                        {type.asset_count}
+                      </span>
+                    </div>
+                  ))}
+            </div>
+            <div className="mt-2 border-t border-slate-100 pt-1.5 text-[10px] text-slate-500">
+              Amber halo = repair needed or open work order
+            </div>
+          </div>
+        </div>
+
+        {/* Slide-over Asset Detail Drawer */}
+        {(selectedAsset || loadingDetail) && (
+          <AssetDetailDrawer
+            asset={selectedAsset}
+            loading={loadingDetail}
+            currentUser={currentUser}
+            onClose={() => {
+              setSelectedAssetId(null);
+              setSelectedAsset(null);
+            }}
+            onEditAsset={(asset) => {
+              setFormMode("edit");
+              setEditingAsset(asset);
+              setDraftCoords(null);
+              setFormModalOpen(true);
+            }}
+            onDeleteAsset={handleDeleteAsset}
+            onRefreshAsset={handleRefreshAssetAfterChildMutation}
+            onNotify={onNotify}
+          />
+        )}
+      </div>
+
+      {/* Create / Edit Asset Modal */}
+      <AssetFormModal
+        isOpen={formModalOpen}
+        mode={formMode}
+        assetTypes={assetTypes}
+        initialCoords={draftCoords}
+        initialAsset={editingAsset}
+        onClose={() => {
+          setFormModalOpen(false);
+          setDraftCoords(null);
+          setEditingAsset(null);
+        }}
+        onCreate={handleCreateAssetSubmit}
+        onUpdate={handleUpdateAssetSubmit}
+      />
+    </div>
+  );
+}

@@ -27,7 +27,7 @@ import {
 } from "./api/client";
 import { AppHeader, type TopView } from "./components/AppHeader";
 import { LoginScreen } from "./components/LoginScreen";
-import { MapPlaceholder } from "./components/MapPlaceholder";
+import { MapView } from "./components/map/MapView";
 import { AdminLayout, type AdminSection } from "./components/admin/AdminLayout";
 import { AssetTypesPanel } from "./components/admin/AssetTypesPanel";
 import { RolesPanel } from "./components/admin/RolesPanel";
@@ -423,6 +423,12 @@ export function App() {
   const canManageRoles = authUser.permissions.includes("roles:manage");
   const isSystemAdmin = authUser.roles.some((role) => role.code === "ADMIN");
 
+  const handleRefreshAssetTypes = async () => {
+    const res = await fetchAssetTypes();
+    setAssetTypes(res.items);
+    setAssetTypesMode(res.mode);
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <AppHeader
@@ -435,9 +441,11 @@ export function App() {
       />
 
       {activeView === "map" ? (
-        <MapPlaceholder
+        <MapView
           assetTypes={assetTypes}
-          onGoToAdmin={() => setActiveView("admin")}
+          currentUser={authUser}
+          onNotify={notify}
+          onRefreshAssetTypes={handleRefreshAssetTypes}
         />
       ) : (
         <AdminLayout
