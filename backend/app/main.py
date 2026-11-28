@@ -1,32 +1,33 @@
-import os
-
 import psycopg
 from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-app = FastAPI(title="GIS Asset Management API", version="0.1.0")
+from app.config import get_cors_origins, get_database_url
+from app.routers import asset_types, assets, inspections, metrics, work_orders
 
-default_origins = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-]
-extra_origins = [
-    origin.strip()
-    for origin in os.getenv("CORS_ORIGINS", "").split(",")
-    if origin.strip()
-]
+app = FastAPI(
+    title="GIS Asset Management API",
+    version="0.2.0",
+    description="FastAPI + PostGIS REST API for municipal GIS asset management.",
+)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=default_origins + extra_origins,
+    allow_origins=get_cors_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+app.include_router(asset_types.router)
+app.include_router(assets.router)
+app.include_router(inspections.router)
+app.include_router(work_orders.router)
+app.include_router(metrics.router)
 
-@app.get("/")
+
+@app.get("/", tags=["System"])
 def read_root() -> dict[str, str]:
     """Return basic service metadata."""
     return {
@@ -35,19 +36,19 @@ def read_root() -> dict[str, str]:
     }
 
 
-@app.get("/health")
+@app.get("/health", tags=["System"])
 def health_check() -> dict[str, object]:
     """Lightweight health check for Render and frontend wake-up pings."""
     return {
         "status": "ok",
-        "database_configured": bool(os.getenv("DATABASE_URL")),
+        "database_configured": bool(get_database_url()),
     }
 
 
-@app.get("/health/db")
+@app.get("/health/db", tags=["System"])
 def database_health_check() -> JSONResponse:
     """Verify PostgreSQL connectivity and check whether PostGIS is enabled."""
-    database_url = os.getenv("DATABASE_URL")
+    database_url = get_database_url()
     if not database_url:
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
