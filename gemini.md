@@ -1,0 +1,201 @@
+# Roanoke GIS Asset Management Demo — Agent Context & Engineering Decisions
+
+Full-stack, strictly **\$0/month** municipal GIS asset management web application built with **React + TypeScript + Vite + Tailwind CSS** (with **MapLibre GL JS** planned next), a **Python FastAPI** REST API on **Render**, and **PostgreSQL + PostGIS 3.6** on **Neon**.
+
+- **Repository:** `https://github.com/miler4salem/asset-management`
+- **Live FastAPI Service (Render):** `https://asset-management-api-u5ij.onrender.com`
+  - Interactive Swagger Docs: `https://asset-management-api-u5ij.onrender.com/docs`
+  - Service Health Check: `https://asset-management-api-u5ij.onrender.com/health`
+  - Database & PostGIS Check: `https://asset-management-api-u5ij.onrender.com/health/db`
+
+---
+
+## Table of Contents
+
+1. [Hard \$0 / Free-Tier Guardrails (No Credit Card)](#1-hard-0--free-tier-guardrails-no-credit-card)
+2. [Authentication, RBAC & Public Demo Protection Stance](#2-authentication-rbac--public-demo-protection-stance)
+3. [Live Environment Sync State](#3-live-environment-sync-state)
+4. [Repository Structure & What Is Built](#4-repository-structure--what-is-built)
+5. [Architectural Decisions & Things Explicitly Declined ("Said No To")](#5-architectural-decisions--things-explicitly-declined-said-no-to)
+6. [Active Technical Constraints & Gotchas](#6-active-technical-constraints--gotchas)
+7. [Database Schema & FastAPI Endpoints](#7-database-schema--fastapi-endpoints)
+8. [Local Development & Verification Workflow](#8-local-development--verification-workflow)
+9. [Remaining Roadmap](#9-remaining-roadmap)
+
+---
+
+## 1. Hard \$0 / Free-Tier Guardrails (No Credit Card)
+
+Every hosting and mapping choice in this project must stay within **no-credit-card free tiers**. Do **not** introduce services, background jobs, or polling patterns that require paid plans or exhaust monthly free quotas:
+
+* **Firebase (Spark Plan — No Card):**
+  * *Allowed:* Static **Firebase Hosting** (`10 GB` storage, `360 MB/day` transfer) and optional basic **Firebase Auth** (Email/Password or Google, up to `50K` MAUs).
+  * *Strictly Forbidden:* **Firebase App Hosting**, **Cloud Functions**, **Cloud Storage** (do not add photo/attachment uploads backed by Cloud Storage), and **Google Cloud Run**—all require upgrading to the pay-as-you-go Blaze plan.
+* **Render (Free Web Service — No Card):**
+  * *Limits:* `512 MB` RAM, ephemeral filesystem (never write persistent uploads or SQLite files to local disk), 15-minute idle spin-down (~30–50s cold start), and `750` free instance hours/month per workspace (hard-suspended if exhausted).
+  * *Strictly Forbidden:* Render **Background Workers**, **Cron Jobs**, **Persistent Disks**, multi-worker Uvicorn (`--workers > 1` risks OOM on 512 MB), and **keep-alive pinging loops** (a 24/7 pinger burns ~744 hrs/month on one service). Only fire a single `GET /health` wake-up request on initial frontend mount or manual user retry.
+* **Neon PostgreSQL (Free Plan — No Card):**
+  * *Limits:* `100 CU-hours/month`, `1 GB` storage, and `5 GB` egress/month per project; compute auto-suspends after 5 minutes idle.
+  * *Strictly Forbidden:* Frontend `setInterval` polling loops (e.g., repeatedly calling `/health/db`, `/api/metrics/summary`, or `/api/assets/geojson`), which prevent Neon from scaling to zero and burn CU-hours. Only fetch on mount, debounced map/filter interactions, and explicit user actions.
+* **MapLibre GL JS Basemap, Fonts & Sprites (Zero API Keys):**
+  * Must use **zero-API-key, free public endpoints** for vector tiles (`https://tiles.openstreetmap.us/vector/openmaptiles.json`), font glyphs, and sprites (e.g., OpenFreeMap or MapLibre public demo assets). Do not introduce Mapbox or paid commercial tile keys, keep `© OpenStreetMap contributors` attribution visible, and never bulk-prefetch tiles.
+
+---
+
+## 2. Authentication, RBAC & Public Demo Protection Stance
+
+* **v0 Stance — Open Portfolio Demo Mode with Role Switcher (Current):**
+  * There is **no login wall or JWT requirement** in v0 so portfolio visitors can explore the app immediately.
+  * RBAC (`public.users`, `public.roles` with 7 `can_*` boolean flags, and `public.user_roles`) is modeled in PostgreSQL and editable in the Admin Console.
+  * Upcoming Map, Inspection, and Work-Order views should use an **"Active Demo User / Role" selector** in the UI header (switching between *System Administrator*, *GIS Supervisor*, *Field Inspector*, and *Read-Only Viewer*) to gate UI actions dynamically and optionally pass the selected demo user on inspection/work-order writes.
+* **Optional v1 Path — Real Authentication (\$0 Spark Tier):**
+  * If real login is enabled later, use **Firebase Auth** (Spark free tier) on the frontend and verify Firebase ID tokens in FastAPI, matching authenticated emails to `public.users.email`.
+* **Public API Write Guardrails (Required Next for Unauthenticated Endpoints):**
+  * Because the Render API URL is public while v0 runs without authentication, upcoming backend hardening should add **payload size / string-length bounds** in Pydantic (including caps on `field_schema` length and `attributes` JSONB size) and **row-count ceilings** per table (e.g., max ~500 assets, ~50 asset types/users/roles) so automated bots cannot fill Neon's `1 GB` storage cap.
+
+---
+
+## 3. Live Environment Sync State
+
+Keep this checklist updated when running SQL in Neon or changing deployment variables so future sessions know what is live:
+
+* **Neon SQL Scripts:**
+  * `[x]` [`sql/01_schema.sql`](sql/01_schema.sql) — Executed on Neon (`extensions`, `gis`, and `public` schemas live; PostGIS `3.6` verified via `/health/db`).
+  * `[x]` [`sql/02_triggers.sql`](sql/02_triggers.sql) — Executed on Neon (`updated_at` and condition-score sync triggers active).
+  * `[x]` [`sql/03_seed.sql`](sql/03_seed.sql) — Executed on Neon (Roanoke asset types, 24 assets, 30 inspections, and 12 work orders seeded).
+  * `[x]` [`sql/04_users_roles.sql`](sql/04_users_roles.sql) — Executed on Neon (`roles`, `users`, `user_roles`, and default RBAC records seeded).
+* **Render Environment Variables:**
+  * `DATABASE_URL`: Configured (Neon pooled `-pooler` connection string).
+  * `CORS_ORIGINS`: Currently unset on Render; [`backend/app/config.py`](backend/app/config.py) automatically allows `http://localhost:5173` and `http://127.0.0.1:5173`. Add `https://<project>.web.app,https://<project>.firebaseapp.com` on Render once Firebase Hosting is provisioned.
+* **Frontend Environment Files:**
+  * `frontend/.env.local` exists locally (gitignored) with `VITE_API_BASE_URL=https://asset-management-api-u5ij.onrender.com`.
+  * Before enabling GitHub Actions deploys to Firebase Hosting, configure `VITE_API_BASE_URL` in **GitHub Repository Settings → Secrets and variables → Actions**.
+
+---
+
+## 4. Repository Structure & What Is Built
+
+```text
+asset-management/
+├── backend/
+│   ├── requirements.txt             # FastAPI, Uvicorn, psycopg v3, Pydantic v2
+│   └── app/
+│       ├── main.py                  # FastAPI entrypoint, CORS, /health & /health/db
+│       ├── config.py                # DATABASE_URL & CORS_ORIGINS configuration
+│       ├── db.py                    # Per-request psycopg connection via Neon pooler
+│       ├── schemas.py               # Pydantic v2 request/response models
+│       └── routers/
+│           ├── asset_types.py       # Full CRUD for Supervisor-defined asset types
+│           ├── assets.py            # Spatial queries, CSV/GeoJSON export & asset CRUD
+│           ├── inspections.py       # Inspection log & per-asset history (GET)
+│           ├── work_orders.py       # Filterable work orders & overdue tracking (GET)
+│           ├── roles.py             # Full CRUD for flat permission roles
+│           ├── users.py             # Full CRUD for users & multi-role assignment
+│           └── metrics.py           # KPI summary aggregations (GET)
+├── frontend/
+│   ├── package.json                 # React 19, TypeScript, Vite 6, Tailwind v4, Lucide
+│   ├── vite.config.ts               # Vite + Tailwind v4 plugin config
+│   ├── .env.example                 # Template for VITE_API_BASE_URL
+│   └── src/
+│       ├── config/map.ts            # Roanoke, VA default viewport & OSM US TileJSON URL
+│       ├── types/admin.ts           # TypeScript interfaces for Asset Types, Users & Roles
+│       ├── api/                     # Typed fetch wrapper + live API / localStorage fallback
+│       └── components/
+│           ├── AppHeader.tsx        # Navigation & Render /health cold-start status pill
+│           ├── MapPlaceholder.tsx   # Preview stub for upcoming MapLibre GL JS view
+│           └── admin/               # AssetTypesPanel, UsersPanel, RolesPanel & modals
+├── sql/
+│   ├── 01_schema.sql                # 3-schema PostGIS DDL (extensions, gis, public)
+│   ├── 02_triggers.sql              # updated_at & inspection-to-asset condition sync triggers
+│   ├── 03_seed.sql                  # Idempotent Roanoke, VA synthetic dataset
+│   └── 04_users_roles.sql           # Flat roles table, users, user_roles & RBAC seed
+├── README.md                        # Concise public-facing repository overview
+└── gemini.md                        # Agent context, guardrails & engineering log
+```
+
+### Summary of Completed Features
+* **PostGIS Database & Triggers:** 3-schema layout (`extensions`, `gis`, `public`), GIST/GIN/B-tree indexes, `trg_inspections_sync_condition` keeping `gis.assets.condition_score` synced to the latest inspection, Roanoke sample seed data (4 asset types, 24 point assets, 30 inspections, 12 work orders), and RBAC tables (`roles`, `users`, `user_roles`).
+* **FastAPI REST API:** Deployed on Render (`uvicorn app.main:app --host 0.0.0.0 --port $PORT`, Root Directory `backend`) with spatial `bbox` GeoJSON, meter-radius `ST_DWithin` search, streaming CSV/GeoJSON export, KPI summary metrics, and full `GET`/`POST`/`PATCH`/`DELETE` CRUD for Asset Types, Assets, Roles, and Users (including `PUT /api/users/{id}/roles`).
+* **React + TypeScript Admin Console:** Built first ahead of the map view—supports creating/editing/archiving/deleting Asset Types (with hex color picker and dynamic `field_schema` builder), managing Users, assigning multiple Roles per user, and configuring Roles with 7 permission checkboxes, backed by live FastAPI calls with automatic `localStorage` fallback.
+
+---
+
+## 5. Architectural Decisions & Things Explicitly Declined ("Said No To")
+
+| Topic | Decision Made | What Was Declined ("No") & Why |
+| :--- | :--- | :--- |
+| **Row-Level Security (RLS) & Neon Data API** | **Skipped RLS**; route 100% of traffic through FastAPI. | **Said no to RLS and direct browser-to-DB PostgREST queries.** Since the React app only talks to FastAPI, permissions and business rules live in Python rather than duplicate Postgres RLS policies. |
+| **Neon CLI Agent Setup (`neon init` / `neon deploy`)** | Configured `DATABASE_URL` manually in Render and ran SQL via Neon's SQL Editor. | **Said no to Neon's auto-generated Node.js CLI onboarding prompt.** That flow targets Node/TypeScript servers (`neon.ts`) and pulls DB credentials into `.env.local`, which never belong in a static frontend. |
+| **User-Created Asset Types Storage** | Single unified `gis.assets` table + `gis.asset_types` lookup table (`ON DELETE RESTRICT` + `is_active` archive flag). | **Said no to dynamically creating/dropping PostGIS tables per user-defined asset type.** Dynamic DDL from user input introduces SQL-injection risk, breaks single-query map `bbox` fetches, breaks foreign keys from `inspections`/`work_orders`, and makes mistakes hard to undo. |
+| **Custom Attributes per Asset Type** | `jsonb` (`gis.asset_types.field_schema` array + `gis.assets.attributes` object with GIN index). | **Said no to generic numbered columns (`field_1`, `field_2`, …).** Numbered slots lose native data types, impose arbitrary field caps, make payloads cryptic, and break meaning if fields are reordered or removed. |
+| **Permissions & Role Modeling** | **Flat `public.roles` table** with 7 boolean columns (`can_*`) + `public.user_roles` junction table. | **Said no to a separate `permissions` / `role_permissions` table.** With only 7 bounded capabilities, boolean columns on `public.roles` keep SQL simple while `user_roles` still allows multiple roles per user. |
+| **Initial Geometry Scope** | **Points-only (`Point`, EPSG:4326)** for v0. | **Said no to `LineString` and `Polygon` editing in v0.** Starting with points avoids multi-layer styling and vertex-drawing complexity upfront (`gis.assets.geom` can be widened later via `ALTER TABLE`). |
+| **PostgreSQL Schema Layout** | **3 schemas:** `extensions` (PostGIS), `gis` (spatial features), `public` (operational & RBAC tables). | **Said no to placing everything in `public` or mixing PostGIS's 1,000+ functions into `gis`.** Isolating PostGIS in `extensions` keeps database browsers clean. |
+| **Condition Score Synchronization** | **Kept SQL trigger** (`trg_inspections_sync_condition` in `02_triggers.sql`). | **Said no to Python-only score updates.** Keeping the trigger in PostgreSQL prevents drift across SQL/seed/API writes and demonstrates SQL trigger design. |
+| **Inspections vs. Work Orders Relationship** | **Independent tables** with an optional link from `work_orders.inspection_id` → `inspections.id`. | Inspections are **not** required to live inside a work order—routine inspections can stand alone, trigger a repair work order, or work orders can be created independently (`inspection_id = NULL`). |
+| **Map Location & Basemap** | **Roanoke, VA** (`[-79.9414, 37.2710]`, zoom `12.5`) + **OSM US OpenMapTiles** (`openmaptiles.json`). | Chose a zero-API-key community vector tile source over keyed commercial providers. |
+| **Build Order & Frontend Language** | **Backend first → Admin Menu first → Map View next**, using strict **TypeScript** throughout `frontend/`. | **Said no to building everything at once.** Verifying Neon + Render first and completing Admin schemas/RBAC before the map kept each slice testable. |
+
+---
+
+## 6. Active Technical Constraints & Gotchas
+
+1. **OSM US Vector URL Is a TileJSON, Not a Full MapLibre Style JSON:**
+   * `https://tiles.openstreetmap.us/vector/openmaptiles.json` is a **TileJSON** data source manifest, not a complete MapLibre **Style JSON**. Passing it directly as MapLibre's `style` option will not render layers. Wrap it inside `"sources"` of a local OpenMapTiles-compatible Style JSON paired with free public glyph/sprite URLs.
+2. **PostGIS Isolated in `extensions` Requires Schema-Qualified SQL:**
+   * Because PostGIS is installed with `WITH SCHEMA extensions`, unqualified `ST_*` functions and `PostGIS_Version()` fail when `extensions` is not on `search_path`. Always schema-qualify spatial types, casts, and functions (`extensions.geometry(Point, 4326)`, `::extensions.geography`, `extensions.ST_AsGeoJSON`, `extensions.ST_DWithin`, `extensions.PostGIS_Version()`).
+3. **`psycopg` v3 `jsonb` Adaptation & Case-Insensitive Email Uniqueness:**
+   * Always wrap Python `dict`/`list` parameters bound to `jsonb` columns (`field_schema`, `attributes`) in `psycopg.types.json.Jsonb(...)`—raw dicts/lists raise `ProgrammingError` in `psycopg` v3.
+   * `public.users` enforces case-insensitive uniqueness via `idx_users_email_lower ON public.users (LOWER(email))`; idempotent SQL seeds should use `WHERE NOT EXISTS (... LOWER(existing.email) = LOWER(s.email))` rather than single-paren `ON CONFLICT (LOWER(email))`.
+4. **Windows PowerShell & Local Tooling Constraints:**
+   * Bare `npm` fails in Windows PowerShell (`npm.ps1` blocked by Execution Policy)—always invoke **`npm.cmd`** (and **`npx.cmd`**).
+   * Windows PowerShell 5.1 does not support `&&` statement chaining—use `;` instead.
+   * Vite/Rollup on Windows occasionally throws a transient `EPERM: operation not permitted, mkdir '.../frontend/dist/assets'` during `npm.cmd run build`; re-running the exact build command resolves it.
+
+---
+
+## 7. Database Schema & FastAPI Endpoints
+
+### Schemas & Tables
+* **`extensions`:** PostGIS 3.6 extension and internal spatial catalog tables.
+* **`gis`:** `gis.asset_types` (`code`, `label`, `geometry_type`, `color`, `field_schema` `jsonb`, `is_active`) and `gis.assets` (`asset_tag`, `asset_type_id`, `name`, `status`, `condition_score`, `install_date`, `attributes` `jsonb`, `geom` `Point 4326`).
+* **`public`:** `public.inspections`, `public.work_orders`, `public.roles` (7 `can_*` boolean columns), `public.users`, and `public.user_roles`.
+
+### FastAPI Endpoints
+| Category | Method & Path | Description |
+| :--- | :--- | :--- |
+| **System** | `GET /`, `GET /health`, `GET /health/db` | Service metadata, lightweight Render wake/health check, and Neon + PostGIS check |
+| **Asset Types** | `GET`, `POST /api/asset-types` · `GET`, `PATCH`, `DELETE /api/asset-types/{id}` | List with live asset counts, create, update/archive, or delete unused types |
+| **Assets (Spatial)** | `GET /api/assets/geojson` · `GET /api/assets/nearby` · `GET /api/assets/export` | Viewport `bbox` GeoJSON, meter-radius search (`ST_DWithin`), and CSV/GeoJSON downloads |
+| **Assets (CRUD)** | `GET`, `POST /api/assets` · `GET`, `PATCH`, `DELETE /api/assets/{id}` | Paginated list, detail (with schema, inspections & work orders), create, update/move, delete |
+| **Inspections** | `GET /api/inspections` · `GET /api/assets/{asset_id}/inspections` | Global filterable inspection log and per-asset inspection history |
+| **Work Orders** | `GET /api/work-orders` · `GET /api/work-orders/{id}` | Filterable work orders (`status`, `priority`, `asset_id`, `overdue`) |
+| **Roles** | `GET`, `POST /api/roles` · `GET`, `PATCH`, `DELETE /api/roles/{id}` | Full CRUD for flat permission roles (protects system & assigned roles) |
+| **Users** | `GET`, `POST /api/users` · `GET`, `PATCH`, `DELETE /api/users/{id}` · `PUT /api/users/{id}/roles` | Full user CRUD and atomic multi-role assignment |
+| **Metrics** | `GET /api/metrics/summary` | Aggregate counts by status, condition score, asset type, and open work orders |
+
+---
+
+## 8. Local Development & Verification Workflow
+
+### Frontend (`frontend/`) — Local Build & Dev Server
+Always use `npm.cmd` in Windows PowerShell:
+
+```powershell
+cd frontend
+npm.cmd install
+npm.cmd run build   # Runs strict `tsc -b && vite build`
+npm.cmd run dev     # Starts Vite on http://localhost:5173
+```
+
+### Backend (`backend/`) — Verification Rule on Windows
+* **Standing rule:** No local Python runtime or `.venv` is configured on this Windows machine (`python.exe` resolves to the Windows Store stub).
+* Verify backend edits via **static inspection** (imports, Pydantic v2 models, SQL `%s` placeholder parity, `extensions.ST_*` qualification, and `Jsonb(...)` wrapping), then **commit and push to `main`** so Render builds and auto-deploys, verifying live behavior via `/health`, `/health/db`, and `/docs`.
+
+---
+
+## 9. Remaining Roadmap
+
+1. **Public Demo Write Guardrails + Inspection & Work-Order Mutations:** Add payload-size and table row-count caps on public write endpoints, plus `POST` / `PATCH` endpoints for logging inspections and creating/updating work orders.
+2. **MapLibre GL JS Roanoke Map View:** Replace `MapPlaceholder` with an interactive MapLibre vector map using a local OpenMapTiles Style JSON (`openmaptiles.json` + free public glyphs/sprites), rendering `/api/assets/geojson` points with click-to-inspect drawers, click-to-place asset creation, and an Active Demo User/Role switcher.
+3. **Firebase Hosting (Spark) & GitHub Actions CI/CD:** Add `firebase.json` and `.github/workflows/` to deploy `frontend/dist` to Firebase Spark, and update `CORS_ORIGINS` on Render with the Firebase domain.
