@@ -21,3 +21,9 @@ export async function fetchCurrentUser(): Promise<AuthUser> {
     timeoutMs: 20000,
   });
 }
+
+export async function fetchAdminOpenApiSpec(): Promise<Record<string, unknown>> {
+  return apiRequest<Record<string, unknown>>("/api/admin/openapi.json", {
+    timeoutMs: 45000,
+  });
+}

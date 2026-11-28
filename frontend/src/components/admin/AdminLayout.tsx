@@ -1,5 +1,14 @@
 import type { ReactNode } from "react";
-import { Database, Layers, Lock, RotateCcw, Shield, Users } from "lucide-react";
+import {
+  BookOpen,
+  Database,
+  ExternalLink,
+  Layers,
+  Lock,
+  RotateCcw,
+  Shield,
+  Users,
+} from "lucide-react";
 import type { DataSourceMode } from "../../types/admin";
 
 export type AdminSection = "asset-types" | "users" | "roles";
@@ -22,6 +31,9 @@ interface AdminLayoutProps {
     canManageUsers: boolean;
     canManageRoles: boolean;
   };
+  isSystemAdmin: boolean;
+  openingApiDocs?: boolean;
+  onOpenApiDocs?: () => void;
   onResetSandbox: () => void;
   children: ReactNode;
 }
@@ -32,6 +44,9 @@ export function AdminLayout({
   counts,
   modes,
   permissions,
+  isSystemAdmin,
+  openingApiDocs = false,
+  onOpenApiDocs,
   onResetSandbox,
   children,
 }: AdminLayoutProps) {
@@ -165,6 +180,33 @@ export function AdminLayout({
               Reload from Live API / Reset
             </button>
           </div>
+
+          {isSystemAdmin && onOpenApiDocs && (
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+                  <BookOpen className="h-4 w-4 text-sky-600" />
+                  API Docs
+                </div>
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                  System Admin
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                Open interactive Swagger UI pre-authorized with your active
+                session token.
+              </p>
+              <button
+                type="button"
+                onClick={onOpenApiDocs}
+                disabled={openingApiDocs}
+                className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800 disabled:opacity-60"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                {openingApiDocs ? "Opening API Docs..." : "Open API Docs"}
+              </button>
+            </div>
+          )}
         </aside>
 
         <main className="min-w-0">{children}</main>

@@ -17,6 +17,7 @@ import {
   updateUser,
 } from "./api/admin";
 import { fetchCurrentUser } from "./api/auth";
+import { openAdminApiDocs } from "./utils/openApiDocs";
 import {
   checkApiHealth,
   clearAuthToken,
@@ -70,6 +71,7 @@ export function App() {
 
   const [health, setHealth] = useState<ApiHealthState>({ status: "checking" });
   const [loadingData, setLoadingData] = useState(false);
+  const [openingApiDocs, setOpeningApiDocs] = useState(false);
 
   const [assetTypes, setAssetTypes] = useState<AssetType[]>([]);
   const [assetTypesMode, setAssetTypesMode] = useState<DataSourceMode>("live");
@@ -361,6 +363,21 @@ export function App() {
     notify("success", "Reloaded admin data from API / reset local cache.");
   };
 
+  const handleOpenApiDocs = async () => {
+    if (!authUser) return;
+    setOpeningApiDocs(true);
+    try {
+      await openAdminApiDocs(authUser);
+    } catch (error) {
+      notify(
+        "error",
+        error instanceof Error ? error.message : "Unable to open API Docs.",
+      );
+    } finally {
+      setOpeningApiDocs(false);
+    }
+  };
+
   if (checkingSession) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
@@ -404,6 +421,7 @@ export function App() {
     authUser.permissions.includes("asset_types:manage");
   const canManageUsers = authUser.permissions.includes("users:manage");
   const canManageRoles = authUser.permissions.includes("roles:manage");
+  const isSystemAdmin = authUser.roles.some((role) => role.code === "ADMIN");
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -440,6 +458,9 @@ export function App() {
             canManageUsers,
             canManageRoles,
           }}
+          isSystemAdmin={isSystemAdmin}
+          openingApiDocs={openingApiDocs}
+          onOpenApiDocs={() => void handleOpenApiDocs()}
           onResetSandbox={() => void handleResetSandbox()}
         >
           {activeSection === "asset-types" && (

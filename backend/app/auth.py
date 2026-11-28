@@ -268,3 +268,15 @@ def require_any_permission(*permissions: str) -> Callable[..., CurrentUser]:
         return current_user
 
     return _dependency
+
+
+def require_admin_role(
+    current_user: CurrentUser = Depends(get_current_user),
+) -> CurrentUser:
+    """Dependency restricting access exclusively to users holding the ADMIN role."""
+    if not any(role.code == "ADMIN" for role in current_user.roles):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="System Administrator role required",
+        )
+    return current_user

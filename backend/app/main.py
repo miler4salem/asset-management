@@ -1,8 +1,9 @@
 import psycopg
-from fastapi import FastAPI, status
+from fastapi import Depends, FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.auth import CurrentUser, require_admin_role
 from app.config import get_cors_origins, get_database_url, is_docs_enabled
 from app.routers import (
     asset_types,
@@ -42,6 +43,14 @@ app.include_router(work_orders.router)
 app.include_router(roles.router)
 app.include_router(users.router)
 app.include_router(metrics.router)
+
+
+@app.get("/api/admin/openapi.json", include_in_schema=False)
+def get_admin_openapi_schema(
+    _current_user: CurrentUser = Depends(require_admin_role),
+) -> JSONResponse:
+    """Return the OpenAPI schema exclusively to authenticated System Administrators."""
+    return JSONResponse(content=app.openapi())
 
 
 @app.get("/", tags=["System"])
