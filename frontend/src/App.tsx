@@ -1,0 +1,334 @@
+import { useCallback, useEffect, useState } from "react";
+import { AlertCircle, CheckCircle2, X } from "lucide-react";
+import {
+  assignUserRoles,
+  createAssetType,
+  createRole,
+  createUser,
+  deleteAssetType,
+  deleteRole,
+  deleteUser,
+  fetchAssetTypes,
+  fetchRoles,
+  fetchUsers,
+  resetAdminSandbox,
+  updateAssetType,
+  updateRole,
+  updateUser,
+} from "./api/admin";
+import { checkApiHealth } from "./api/client";
+import { AppHeader, type TopView } from "./components/AppHeader";
+import { MapPlaceholder } from "./components/MapPlaceholder";
+import { AdminLayout, type AdminSection } from "./components/admin/AdminLayout";
+import { AssetTypesPanel } from "./components/admin/AssetTypesPanel";
+import { RolesPanel } from "./components/admin/RolesPanel";
+import { UsersPanel } from "./components/admin/UsersPanel";
+import type {
+  ApiHealthState,
+  AssetType,
+  AssetTypeInput,
+  DataSourceMode,
+  Role,
+  RoleInput,
+  User,
+  UserInput,
+} from "./types/admin";
+
+interface ToastMessage {
+  id: number;
+  kind: "success" | "error";
+  text: string;
+}
+
+export function App() {
+  const [activeView, setActiveView] = useState<TopView>("admin");
+  const [activeSection, setActiveSection] =
+    useState<AdminSection>("asset-types");
+
+  const [health, setHealth] = useState<ApiHealthState>({ status: "checking" });
+  const [loadingData, setLoadingData] = useState(true);
+
+  const [assetTypes, setAssetTypes] = useState<AssetType[]>([]);
+  const [assetTypesMode, setAssetTypesMode] = useState<DataSourceMode>("live");
+  const [roles, setRoles] = useState<Role[]>([]);
+  const [rolesMode, setRolesMode] = useState<DataSourceMode>("live");
+  const [users, setUsers] = useState<User[]>([]);
+  const [usersMode, setUsersMode] = useState<DataSourceMode>("live");
+
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const notify = useCallback((kind: "success" | "error", text: string) => {
+    setToast({ id: Date.now(), kind, text });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const runHealthCheck = useCallback(async () => {
+    setHealth({ status: "checking" });
+    try {
+      const res = await checkApiHealth();
+      setHealth({
+        status: "online",
+        databaseConfigured: res.database_configured,
+        checkedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      setHealth({
+        status: "offline",
+        checkedAt: new Date().toISOString(),
+        error: error instanceof Error ? error.message : "Health check failed",
+      });
+    }
+  }, []);
+
+  const loadAllData = useCallback(async () => {
+    setLoadingData(true);
+    try {
+      const [typesResult, rolesResult, usersResult] = await Promise.all([
+        fetchAssetTypes(),
+        fetchRoles(),
+        fetchUsers(),
+      ]);
+      setAssetTypes(typesResult.items);
+      setAssetTypesMode(typesResult.mode);
+      setRoles(rolesResult.items);
+      setRolesMode(rolesResult.mode);
+      setUsers(usersResult.items);
+      setUsersMode(usersResult.mode);
+    } finally {
+      setLoadingData(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void runHealthCheck();
+    void loadAllData();
+  }, [runHealthCheck, loadAllData]);
+
+  const handleCreateAssetType = async (input: AssetTypeInput) => {
+    const { item, mode } = await createAssetType(input);
+    setAssetTypes((prev) =>
+      [...prev, item].sort((a, b) => a.label.localeCompare(b.label)),
+    );
+    setAssetTypesMode(mode);
+    notify(
+      "success",
+      `Created asset type "${item.label}"${mode === "sandbox" ? " (local sandbox)" : ""}.`,
+    );
+  };
+
+  const handleUpdateAssetType = async (id: string, input: AssetTypeInput) => {
+    const { item, mode } = await updateAssetType(id, input);
+    setAssetTypes((prev) =>
+      prev
+        .map((existing) => (existing.id === id ? item : existing))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    );
+    setAssetTypesMode(mode);
+    notify(
+      "success",
+      `Updated asset type "${item.label}"${mode === "sandbox" ? " (local sandbox)" : ""}.`,
+    );
+  };
+
+  const handleDeleteAssetType = async (id: string) => {
+    try {
+      const { mode } = await deleteAssetType(id);
+      setAssetTypes((prev) => prev.filter((item) => item.id !== id));
+      setAssetTypesMode(mode);
+      notify("success", "Asset type deleted.");
+    } catch (error) {
+      notify(
+        "error",
+        error instanceof Error ? error.message : "Could not delete asset type.",
+      );
+    }
+  };
+
+  const handleCreateUser = async (input: UserInput) => {
+    const { item, mode } = await createUser(input);
+    setUsers((prev) =>
+      [...prev, item].sort((a, b) => a.full_name.localeCompare(b.full_name)),
+    );
+    setUsersMode(mode);
+    notify(
+      "success",
+      `Created user "${item.full_name}"${mode === "sandbox" ? " (local sandbox)" : ""}.`,
+    );
+  };
+
+  const handleUpdateUser = async (id: string, input: UserInput) => {
+    const { item, mode } = await updateUser(id, input);
+    setUsers((prev) => prev.map((u) => (u.id === id ? item : u)));
+    setUsersMode(mode);
+    notify(
+      "success",
+      `Updated user "${item.full_name}"${mode === "sandbox" ? " (local sandbox)" : ""}.`,
+    );
+  };
+
+  const handleAssignRoles = async (userId: string, roleIds: string[]) => {
+    const { item, mode } = await assignUserRoles(userId, roleIds);
+    setUsers((prev) => prev.map((u) => (u.id === userId ? item : u)));
+    setUsersMode(mode);
+    notify(
+      "success",
+      `Updated roles for "${item.full_name}"${mode === "sandbox" ? " (local sandbox)" : ""}.`,
+    );
+  };
+
+  const handleDeleteUser = async (id: string) => {
+    try {
+      const { mode } = await deleteUser(id);
+      setUsers((prev) => prev.filter((u) => u.id !== id));
+      setUsersMode(mode);
+      notify("success", "User removed.");
+    } catch (error) {
+      notify(
+        "error",
+        error instanceof Error ? error.message : "Could not delete user.",
+      );
+    }
+  };
+
+  const handleCreateRole = async (input: RoleInput) => {
+    const { item, mode } = await createRole(input);
+    setRoles((prev) => [...prev, item]);
+    setRolesMode(mode);
+    notify(
+      "success",
+      `Created role "${item.name}"${mode === "sandbox" ? " (local sandbox)" : ""}.`,
+    );
+  };
+
+  const handleUpdateRole = async (id: string, input: RoleInput) => {
+    const { item, mode } = await updateRole(id, input);
+    setRoles((prev) => prev.map((r) => (r.id === id ? item : r)));
+    setRolesMode(mode);
+    notify(
+      "success",
+      `Updated role "${item.name}"${mode === "sandbox" ? " (local sandbox)" : ""}.`,
+    );
+  };
+
+  const handleDeleteRole = async (id: string) => {
+    try {
+      const { mode } = await deleteRole(id);
+      setRoles((prev) => prev.filter((r) => r.id !== id));
+      setRolesMode(mode);
+      notify("success", "Role deleted.");
+    } catch (error) {
+      notify(
+        "error",
+        error instanceof Error ? error.message : "Could not delete role.",
+      );
+    }
+  };
+
+  const handleResetSandbox = async () => {
+    if (
+      !window.confirm(
+        "Clear local browser cache and reload Asset Types, Users, and Roles from the live API?",
+      )
+    ) {
+      return;
+    }
+    const fresh = await resetAdminSandbox();
+    setAssetTypes(fresh.assetTypes);
+    setAssetTypesMode(fresh.assetTypesMode);
+    setRoles(fresh.roles);
+    setRolesMode(fresh.rolesMode);
+    setUsers(fresh.users);
+    setUsersMode(fresh.usersMode);
+    notify("success", "Reloaded admin data from API / reset local cache.");
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <AppHeader
+        activeView={activeView}
+        onChangeView={setActiveView}
+        health={health}
+        onRetryHealth={() => void runHealthCheck()}
+      />
+
+      {activeView === "map" ? (
+        <MapPlaceholder
+          assetTypes={assetTypes}
+          onGoToAdmin={() => setActiveView("admin")}
+        />
+      ) : (
+        <AdminLayout
+          activeSection={activeSection}
+          onSelectSection={setActiveSection}
+          counts={{
+            assetTypes: assetTypes.length,
+            users: users.length,
+            roles: roles.length,
+          }}
+          modes={{
+            assetTypes: assetTypesMode,
+            users: usersMode,
+            roles: rolesMode,
+          }}
+          onResetSandbox={() => void handleResetSandbox()}
+        >
+          {activeSection === "asset-types" && (
+            <AssetTypesPanel
+              assetTypes={assetTypes}
+              loading={loadingData}
+              onCreate={handleCreateAssetType}
+              onUpdate={handleUpdateAssetType}
+              onDelete={handleDeleteAssetType}
+            />
+          )}
+
+          {activeSection === "users" && (
+            <UsersPanel
+              users={users}
+              roles={roles}
+              loading={loadingData}
+              onCreateUser={handleCreateUser}
+              onUpdateUser={handleUpdateUser}
+              onAssignRoles={handleAssignRoles}
+              onDeleteUser={handleDeleteUser}
+            />
+          )}
+
+          {activeSection === "roles" && (
+            <RolesPanel
+              roles={roles}
+              users={users}
+              loading={loadingData}
+              onCreateRole={handleCreateRole}
+              onUpdateRole={handleUpdateRole}
+              onDeleteRole={handleDeleteRole}
+            />
+          )}
+        </AdminLayout>
+      )}
+
+      {toast && (
+        <div className="fixed right-5 bottom-5 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-lg">
+          {toast.kind === "success" ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+          ) : (
+            <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
+          )}
+          <span className="text-slate-800">{toast.text}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="ml-1 rounded p-0.5 text-slate-400 hover:text-slate-600"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

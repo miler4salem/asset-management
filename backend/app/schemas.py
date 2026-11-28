@@ -1,15 +1,64 @@
+import re
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+GeometryTypeLiteral = Literal["Point", "LineString", "Polygon"]
+AssetStatusLiteral = Literal["active", "needs_repair", "out_of_service", "retired"]
+FieldTypeLiteral = Literal["text", "number", "boolean", "date"]
+
+PERMISSION_COLUMN_MAP: dict[str, str] = {
+    "users:manage": "can_manage_users",
+    "roles:manage": "can_manage_roles",
+    "asset_types:manage": "can_manage_asset_types",
+    "assets:write": "can_write_assets",
+    "inspections:create": "can_create_inspections",
+    "work_orders:manage": "can_manage_work_orders",
+    "data:export": "can_export_data",
+}
+
+
+def booleans_to_permissions(row: dict[str, Any]) -> list[str]:
+    """Derive permission key list from flat boolean columns on `public.roles`."""
+    return [
+        perm_key
+        for perm_key, col_name in PERMISSION_COLUMN_MAP.items()
+        if bool(row.get(col_name))
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Asset Types
+# ---------------------------------------------------------------------------
 
 
 class FieldSchemaItem(BaseModel):
     key: str
     label: str
-    type: str = "text"
+    type: FieldTypeLiteral = "text"
     required: bool = False
+
+    @field_validator("key", "label")
+    @classmethod
+    def validate_non_empty(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Field key and label must not be empty")
+        return cleaned
+
+
+def _validate_unique_field_keys(items: list[FieldSchemaItem]) -> list[FieldSchemaItem]:
+    seen: set[str] = set()
+    for item in items:
+        lowered = item.key.lower()
+        if lowered in seen:
+            raise ValueError(f"Duplicate custom field key: '{item.key}'")
+        seen.add(lowered)
+    return items
 
 
 class AssetTypeOut(BaseModel):
@@ -24,6 +73,189 @@ class AssetTypeOut(BaseModel):
     asset_count: int = 0
     created_at: datetime
     updated_at: datetime
+
+
+class AssetTypeCreate(BaseModel):
+    code: str
+    label: str
+    description: str | None = None
+    geometry_type: GeometryTypeLiteral = "Point"
+    color: str = "#3b82f6"
+    field_schema: list[FieldSchemaItem] = Field(default_factory=list)
+    is_active: bool = True
+
+    @field_validator("code")
+    @classmethod
+    def normalize_code(cls, value: str) -> str:
+        cleaned = re.sub(r"[^A-Z0-9_]+", "_", value.strip().upper()).strip("_")
+        if not cleaned:
+            raise ValueError("code must contain at least one letter or digit")
+        return cleaned
+
+    @field_validator("label")
+    @classmethod
+    def normalize_label(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("label must not be empty")
+        return cleaned
+
+    @field_validator("color")
+    @classmethod
+    def validate_hex_color(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not HEX_COLOR_RE.match(cleaned):
+            raise ValueError("color must be a 6-digit hex string like #0ea5e9")
+        return cleaned
+
+    @field_validator("field_schema")
+    @classmethod
+    def check_unique_keys(cls, items: list[FieldSchemaItem]) -> list[FieldSchemaItem]:
+        return _validate_unique_field_keys(items)
+
+
+class AssetTypeUpdate(BaseModel):
+    code: str | None = None
+    label: str | None = None
+    description: str | None = None
+    geometry_type: GeometryTypeLiteral | None = None
+    color: str | None = None
+    field_schema: list[FieldSchemaItem] | None = None
+    is_active: bool | None = None
+
+    @field_validator("code")
+    @classmethod
+    def normalize_optional_code(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = re.sub(r"[^A-Z0-9_]+", "_", value.strip().upper()).strip("_")
+        if not cleaned:
+            raise ValueError("code must contain at least one letter or digit")
+        return cleaned
+
+    @field_validator("label")
+    @classmethod
+    def normalize_optional_label(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("label must not be empty")
+        return cleaned
+
+    @field_validator("color")
+    @classmethod
+    def validate_optional_color(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        if not HEX_COLOR_RE.match(cleaned):
+            raise ValueError("color must be a 6-digit hex string like #0ea5e9")
+        return cleaned
+
+    @field_validator("field_schema")
+    @classmethod
+    def check_optional_unique_keys(
+        cls, items: list[FieldSchemaItem] | None
+    ) -> list[FieldSchemaItem] | None:
+        if items is None:
+            return None
+        return _validate_unique_field_keys(items)
+
+
+# ---------------------------------------------------------------------------
+# Assets, Inspections & Work Orders
+# ---------------------------------------------------------------------------
+
+
+def _extract_point_coords(
+    longitude: float | None,
+    latitude: float | None,
+    geometry: dict[str, Any] | None,
+) -> tuple[float, float] | None:
+    if longitude is not None or latitude is not None:
+        if longitude is None or latitude is None:
+            raise ValueError("Both longitude and latitude must be provided together")
+        return float(longitude), float(latitude)
+
+    if geometry is not None:
+        if geometry.get("type") != "Point":
+            raise ValueError("geometry.type must be 'Point' for v0 assets")
+        coords = geometry.get("coordinates")
+        if (
+            not isinstance(coords, (list, tuple))
+            or len(coords) < 2
+            or not isinstance(coords[0], (int, float))
+            or not isinstance(coords[1], (int, float))
+        ):
+            raise ValueError("geometry.coordinates must be [longitude, latitude]")
+        lon, lat = float(coords[0]), float(coords[1])
+        if not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
+            raise ValueError("geometry.coordinates out of WGS84 range")
+        return lon, lat
+
+    return None
+
+
+class AssetCreate(BaseModel):
+    asset_tag: str | None = None
+    asset_type_id: UUID
+    name: str
+    status: AssetStatusLiteral = "active"
+    condition_score: int | None = Field(None, ge=1, le=5)
+    install_date: date | None = None
+    attributes: dict[str, Any] = Field(default_factory=dict)
+    longitude: float | None = Field(None, ge=-180.0, le=180.0)
+    latitude: float | None = Field(None, ge=-90.0, le=90.0)
+    geometry: dict[str, Any] | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("name must not be empty")
+        return cleaned
+
+    @model_validator(mode="after")
+    def ensure_coordinates(self) -> "AssetCreate":
+        coords = _extract_point_coords(self.longitude, self.latitude, self.geometry)
+        if coords is None:
+            raise ValueError(
+                "Provide either (longitude, latitude) or a GeoJSON Point geometry"
+            )
+        self.longitude, self.latitude = coords
+        return self
+
+
+class AssetUpdate(BaseModel):
+    asset_tag: str | None = None
+    asset_type_id: UUID | None = None
+    name: str | None = None
+    status: AssetStatusLiteral | None = None
+    condition_score: int | None = Field(None, ge=1, le=5)
+    install_date: date | None = None
+    attributes: dict[str, Any] | None = None
+    longitude: float | None = Field(None, ge=-180.0, le=180.0)
+    latitude: float | None = Field(None, ge=-90.0, le=90.0)
+    geometry: dict[str, Any] | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_optional_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("name must not be empty")
+        return cleaned
+
+    @model_validator(mode="after")
+    def normalize_optional_coordinates(self) -> "AssetUpdate":
+        coords = _extract_point_coords(self.longitude, self.latitude, self.geometry)
+        if coords is not None:
+            self.longitude, self.latitude = coords
+        return self
 
 
 class AssetSummaryOut(BaseModel):
@@ -115,6 +347,192 @@ class AssetDetailOut(BaseModel):
     work_orders: list[WorkOrderOut] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
+
+
+# ---------------------------------------------------------------------------
+# Roles & Users (RBAC)
+# ---------------------------------------------------------------------------
+
+
+class RoleOut(BaseModel):
+    id: UUID
+    code: str
+    name: str
+    description: str = ""
+    is_system: bool
+    can_manage_users: bool = False
+    can_manage_roles: bool = False
+    can_manage_asset_types: bool = False
+    can_write_assets: bool = False
+    can_create_inspections: bool = False
+    can_manage_work_orders: bool = False
+    can_export_data: bool = False
+    permissions: list[str] = Field(default_factory=list)
+    user_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+def _validate_permission_keys(perms: list[str] | None) -> list[str] | None:
+    if perms is None:
+        return None
+    unknown = [p for p in perms if p not in PERMISSION_COLUMN_MAP]
+    if unknown:
+        allowed = ", ".join(PERMISSION_COLUMN_MAP.keys())
+        raise ValueError(
+            f"Unknown permission(s): {', '.join(unknown)}. Allowed: {allowed}"
+        )
+    return list(dict.fromkeys(perms))
+
+
+class RoleCreate(BaseModel):
+    code: str
+    name: str
+    description: str = ""
+    permissions: list[str] | None = None
+    can_manage_users: bool = False
+    can_manage_roles: bool = False
+    can_manage_asset_types: bool = False
+    can_write_assets: bool = False
+    can_create_inspections: bool = False
+    can_manage_work_orders: bool = False
+    can_export_data: bool = False
+
+    @field_validator("code")
+    @classmethod
+    def normalize_role_code(cls, value: str) -> str:
+        cleaned = re.sub(r"[^A-Z0-9_]+", "_", value.strip().upper()).strip("_")
+        if not cleaned:
+            raise ValueError("code must contain at least one letter or digit")
+        return cleaned
+
+    @field_validator("name")
+    @classmethod
+    def normalize_role_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("name must not be empty")
+        return cleaned
+
+    @field_validator("permissions")
+    @classmethod
+    def validate_perms(cls, value: list[str] | None) -> list[str] | None:
+        return _validate_permission_keys(value)
+
+
+class RoleUpdate(BaseModel):
+    code: str | None = None
+    name: str | None = None
+    description: str | None = None
+    permissions: list[str] | None = None
+    can_manage_users: bool | None = None
+    can_manage_roles: bool | None = None
+    can_manage_asset_types: bool | None = None
+    can_write_assets: bool | None = None
+    can_create_inspections: bool | None = None
+    can_manage_work_orders: bool | None = None
+    can_export_data: bool | None = None
+
+    @field_validator("code")
+    @classmethod
+    def normalize_optional_role_code(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = re.sub(r"[^A-Z0-9_]+", "_", value.strip().upper()).strip("_")
+        if not cleaned:
+            raise ValueError("code must contain at least one letter or digit")
+        return cleaned
+
+    @field_validator("name")
+    @classmethod
+    def normalize_optional_role_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("name must not be empty")
+        return cleaned
+
+    @field_validator("permissions")
+    @classmethod
+    def validate_optional_perms(cls, value: list[str] | None) -> list[str] | None:
+        return _validate_permission_keys(value)
+
+
+class UserRoleSummaryOut(BaseModel):
+    id: UUID
+    code: str
+    name: str
+
+
+class UserOut(BaseModel):
+    id: UUID
+    full_name: str
+    email: str
+    is_active: bool
+    role_ids: list[UUID] = Field(default_factory=list)
+    roles: list[UserRoleSummaryOut] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+
+
+class UserCreate(BaseModel):
+    full_name: str
+    email: str
+    is_active: bool = True
+    role_ids: list[UUID] = Field(default_factory=list)
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_full_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("full_name must not be empty")
+        return cleaned
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if "@" not in cleaned or cleaned.startswith("@") or cleaned.endswith("@"):
+            raise ValueError("A valid email address is required")
+        return cleaned
+
+
+class UserUpdate(BaseModel):
+    full_name: str | None = None
+    email: str | None = None
+    is_active: bool | None = None
+    role_ids: list[UUID] | None = None
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_optional_full_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("full_name must not be empty")
+        return cleaned
+
+    @field_validator("email")
+    @classmethod
+    def normalize_optional_email(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        if "@" not in cleaned or cleaned.startswith("@") or cleaned.endswith("@"):
+            raise ValueError("A valid email address is required")
+        return cleaned
+
+
+class UserRoleAssignment(BaseModel):
+    role_ids: list[UUID] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Metrics
+# ---------------------------------------------------------------------------
 
 
 class AssetTypeMetricOut(BaseModel):

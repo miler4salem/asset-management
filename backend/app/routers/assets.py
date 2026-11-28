@@ -1,15 +1,26 @@
 import csv
 import io
 import json
+import re
 from typing import Any, Literal
 from uuid import UUID
 
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import Response, StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi.responses import StreamingResponse
+from psycopg.types.json import Jsonb
 
 from app.db import get_db
-from app.schemas import AssetDetailOut, AssetListOut, AssetSummaryOut, AssetTypeOut, InspectionOut, WorkOrderOut
+from app.schemas import (
+    AssetCreate,
+    AssetDetailOut,
+    AssetListOut,
+    AssetSummaryOut,
+    AssetTypeOut,
+    AssetUpdate,
+    InspectionOut,
+    WorkOrderOut,
+)
 
 router = APIRouter(prefix="/api/assets", tags=["Assets"])
 
@@ -142,6 +153,172 @@ def _row_to_geojson_feature(row: dict[str, Any]) -> dict[str, Any]:
         "geometry": row["geometry"],
         "properties": properties,
     }
+
+
+def _fetch_asset_detail(
+    conn: psycopg.Connection,
+    asset_id: UUID,
+) -> AssetDetailOut:
+    """Fetch complete asset detail including type schema, inspections, and work orders."""
+    asset_query = """
+        SELECT
+            a.id,
+            a.asset_tag,
+            a.name,
+            a.status,
+            a.condition_score,
+            a.install_date,
+            a.attributes,
+            extensions.ST_X(a.geom)::float AS longitude,
+            extensions.ST_Y(a.geom)::float AS latitude,
+            extensions.ST_AsGeoJSON(a.geom)::json AS geometry,
+            a.created_at,
+            a.updated_at,
+            at.id AS type_id,
+            at.code AS type_code,
+            at.label AS type_label,
+            at.description AS type_description,
+            at.geometry_type AS type_geometry_type,
+            at.color AS type_color,
+            at.field_schema AS type_field_schema,
+            at.is_active AS type_is_active,
+            at.created_at AS type_created_at,
+            at.updated_at AS type_updated_at
+        FROM gis.assets AS a
+        JOIN gis.asset_types AS at
+            ON at.id = a.asset_type_id
+        WHERE a.id = %s;
+    """
+    inspections_query = """
+        SELECT
+            id,
+            asset_id,
+            inspector_name,
+            condition_score,
+            notes,
+            inspected_at,
+            created_at
+        FROM public.inspections
+        WHERE asset_id = %s
+        ORDER BY inspected_at DESC, created_at DESC;
+    """
+    work_orders_query = """
+        SELECT
+            id,
+            asset_id,
+            inspection_id,
+            title,
+            description,
+            priority,
+            status,
+            estimated_cost::float AS estimated_cost,
+            due_date,
+            (due_date IS NOT NULL AND due_date < CURRENT_DATE AND status IN ('open', 'in_progress')) AS is_overdue,
+            completed_at,
+            created_at,
+            updated_at
+        FROM public.work_orders
+        WHERE asset_id = %s
+        ORDER BY
+            CASE status
+                WHEN 'open' THEN 1
+                WHEN 'in_progress' THEN 2
+                WHEN 'completed' THEN 3
+                ELSE 4
+            END,
+            due_date ASC NULLS LAST,
+            created_at DESC;
+    """
+    with conn.cursor() as cur:
+        cur.execute(asset_query, (asset_id,))
+        asset_row = cur.fetchone()
+        if asset_row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Asset not found",
+            )
+
+        cur.execute(inspections_query, (asset_id,))
+        inspection_rows = cur.fetchall()
+
+        cur.execute(work_orders_query, (asset_id,))
+        work_order_rows = cur.fetchall()
+
+    asset_type = AssetTypeOut(
+        id=asset_row["type_id"],
+        code=asset_row["type_code"],
+        label=asset_row["type_label"],
+        description=asset_row["type_description"],
+        geometry_type=asset_row["type_geometry_type"],
+        color=asset_row["type_color"],
+        field_schema=asset_row["type_field_schema"],
+        is_active=asset_row["type_is_active"],
+        created_at=asset_row["type_created_at"],
+        updated_at=asset_row["type_updated_at"],
+    )
+
+    inspections = [
+        InspectionOut(
+            **row,
+            asset_tag=asset_row["asset_tag"],
+            asset_name=asset_row["name"],
+        )
+        for row in inspection_rows
+    ]
+    work_orders = [
+        WorkOrderOut(
+            **row,
+            asset_tag=asset_row["asset_tag"],
+            asset_name=asset_row["name"],
+            asset_type_code=asset_row["type_code"],
+            asset_type_label=asset_row["type_label"],
+        )
+        for row in work_order_rows
+    ]
+
+    return AssetDetailOut(
+        id=asset_row["id"],
+        asset_tag=asset_row["asset_tag"],
+        name=asset_row["name"],
+        status=asset_row["status"],
+        condition_score=asset_row["condition_score"],
+        install_date=asset_row["install_date"],
+        attributes=asset_row["attributes"],
+        longitude=asset_row["longitude"],
+        latitude=asset_row["latitude"],
+        geometry=asset_row["geometry"],
+        asset_type=asset_type,
+        inspections=inspections,
+        work_orders=work_orders,
+        created_at=asset_row["created_at"],
+        updated_at=asset_row["updated_at"],
+    )
+
+
+def _generate_next_asset_tag(
+    cur: psycopg.Cursor[Any],
+    asset_type_id: UUID,
+    type_code: str,
+) -> str:
+    """Generate a unique `<PREFIX>-<NNN>` tag when the caller omits `asset_tag`."""
+    alnum = re.sub(r"[^A-Z0-9]", "", type_code.upper()) or "AST"
+    prefix = alnum[:4]
+    cur.execute(
+        "SELECT COUNT(*)::int AS cnt FROM gis.assets WHERE asset_type_id = %s;",
+        (asset_type_id,),
+    )
+    row = cur.fetchone()
+    seq = (int(row["cnt"]) if row else 0) + 1
+
+    while True:
+        candidate = f"{prefix}-{seq:03d}"
+        cur.execute(
+            "SELECT 1 FROM gis.assets WHERE asset_tag = %s;",
+            (candidate,),
+        )
+        if cur.fetchone() is None:
+            return candidate
+        seq += 1
 
 
 @router.get("/geojson")
@@ -433,142 +610,193 @@ def list_assets(
     )
 
 
+@router.post("", response_model=AssetDetailOut, status_code=status.HTTP_201_CREATED)
+def create_asset(
+    payload: AssetCreate,
+    conn: psycopg.Connection = Depends(get_db),
+) -> AssetDetailOut:
+    """Create a new Point spatial asset in `gis.assets`."""
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, code FROM gis.asset_types WHERE id = %s;",
+                (payload.asset_type_id,),
+            )
+            type_row = cur.fetchone()
+            if type_row is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Asset type not found",
+                )
+
+            tag = (payload.asset_tag or "").strip().upper()
+            if not tag:
+                tag = _generate_next_asset_tag(
+                    cur, payload.asset_type_id, type_row["code"]
+                )
+
+            cur.execute(
+                """
+                INSERT INTO gis.assets (
+                    asset_tag,
+                    asset_type_id,
+                    name,
+                    status,
+                    condition_score,
+                    install_date,
+                    attributes,
+                    geom
+                )
+                VALUES (
+                    %s,
+                    %s,
+                    %s,
+                    %s,
+                    %s,
+                    %s,
+                    %s,
+                    extensions.ST_SetSRID(extensions.ST_MakePoint(%s, %s), 4326)
+                )
+                RETURNING id;
+                """,
+                (
+                    tag,
+                    payload.asset_type_id,
+                    payload.name,
+                    payload.status,
+                    payload.condition_score,
+                    payload.install_date,
+                    Jsonb(payload.attributes),
+                    payload.longitude,
+                    payload.latitude,
+                ),
+            )
+            inserted = cur.fetchone()
+        conn.commit()
+    except HTTPException:
+        conn.rollback()
+        raise
+    except psycopg.errors.UniqueViolation as exc:
+        conn.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Asset tag '{payload.asset_tag}' already exists",
+        ) from exc
+
+    return _fetch_asset_detail(conn, inserted["id"])
+
+
 @router.get("/{asset_id}", response_model=AssetDetailOut)
 def get_asset_detail(
     asset_id: UUID,
     conn: psycopg.Connection = Depends(get_db),
 ) -> AssetDetailOut:
     """Return full asset metadata, type schema, inspections, and work orders."""
-    asset_query = """
-        SELECT
-            a.id,
-            a.asset_tag,
-            a.name,
-            a.status,
-            a.condition_score,
-            a.install_date,
-            a.attributes,
-            extensions.ST_X(a.geom)::float AS longitude,
-            extensions.ST_Y(a.geom)::float AS latitude,
-            extensions.ST_AsGeoJSON(a.geom)::json AS geometry,
-            a.created_at,
-            a.updated_at,
-            at.id AS type_id,
-            at.code AS type_code,
-            at.label AS type_label,
-            at.description AS type_description,
-            at.geometry_type AS type_geometry_type,
-            at.color AS type_color,
-            at.field_schema AS type_field_schema,
-            at.is_active AS type_is_active,
-            at.created_at AS type_created_at,
-            at.updated_at AS type_updated_at
-        FROM gis.assets AS a
-        JOIN gis.asset_types AS at
-            ON at.id = a.asset_type_id
-        WHERE a.id = %s;
-    """
-    inspections_query = """
-        SELECT
-            id,
-            asset_id,
-            inspector_name,
-            condition_score,
-            notes,
-            inspected_at,
-            created_at
-        FROM public.inspections
-        WHERE asset_id = %s
-        ORDER BY inspected_at DESC, created_at DESC;
-    """
-    work_orders_query = """
-        SELECT
-            id,
-            asset_id,
-            inspection_id,
-            title,
-            description,
-            priority,
-            status,
-            estimated_cost::float AS estimated_cost,
-            due_date,
-            (due_date IS NOT NULL AND due_date < CURRENT_DATE AND status IN ('open', 'in_progress')) AS is_overdue,
-            completed_at,
-            created_at,
-            updated_at
-        FROM public.work_orders
-        WHERE asset_id = %s
-        ORDER BY
-            CASE status
-                WHEN 'open' THEN 1
-                WHEN 'in_progress' THEN 2
-                WHEN 'completed' THEN 3
-                ELSE 4
-            END,
-            due_date ASC NULLS LAST,
-            created_at DESC;
-    """
-    with conn.cursor() as cur:
-        cur.execute(asset_query, (asset_id,))
-        asset_row = cur.fetchone()
-        if asset_row is None:
+    return _fetch_asset_detail(conn, asset_id)
+
+
+@router.patch("/{asset_id}", response_model=AssetDetailOut)
+def update_asset(
+    asset_id: UUID,
+    payload: AssetUpdate,
+    conn: psycopg.Connection = Depends(get_db),
+) -> AssetDetailOut:
+    """Partially update an asset's metadata, custom attributes, or Point geometry."""
+    existing = _fetch_asset_detail(conn, asset_id)
+
+    assignments: list[str] = []
+    params: list[Any] = []
+
+    if "asset_tag" in payload.model_fields_set and payload.asset_tag is not None:
+        cleaned_tag = payload.asset_tag.strip().upper()
+        if not cleaned_tag:
             raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Asset not found",
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="asset_tag must not be empty",
             )
+        assignments.append("asset_tag = %s")
+        params.append(cleaned_tag)
 
-        cur.execute(inspections_query, (asset_id,))
-        inspection_rows = cur.fetchall()
+    if (
+        "asset_type_id" in payload.model_fields_set
+        and payload.asset_type_id is not None
+    ):
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM gis.asset_types WHERE id = %s;",
+                (payload.asset_type_id,),
+            )
+            if cur.fetchone() is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Asset type not found",
+                )
+        assignments.append("asset_type_id = %s")
+        params.append(payload.asset_type_id)
 
-        cur.execute(work_orders_query, (asset_id,))
-        work_order_rows = cur.fetchall()
+    if "name" in payload.model_fields_set and payload.name is not None:
+        assignments.append("name = %s")
+        params.append(payload.name)
 
-    asset_type = AssetTypeOut(
-        id=asset_row["type_id"],
-        code=asset_row["type_code"],
-        label=asset_row["type_label"],
-        description=asset_row["type_description"],
-        geometry_type=asset_row["type_geometry_type"],
-        color=asset_row["type_color"],
-        field_schema=asset_row["type_field_schema"],
-        is_active=asset_row["type_is_active"],
-        created_at=asset_row["type_created_at"],
-        updated_at=asset_row["type_updated_at"],
-    )
+    if "status" in payload.model_fields_set and payload.status is not None:
+        assignments.append("status = %s")
+        params.append(payload.status)
 
-    inspections = [
-        InspectionOut(
-            **row,
-            asset_tag=asset_row["asset_tag"],
-            asset_name=asset_row["name"],
+    if "condition_score" in payload.model_fields_set:
+        assignments.append("condition_score = %s")
+        params.append(payload.condition_score)
+
+    if "install_date" in payload.model_fields_set:
+        assignments.append("install_date = %s")
+        params.append(payload.install_date)
+
+    if "attributes" in payload.model_fields_set and payload.attributes is not None:
+        assignments.append("attributes = %s")
+        params.append(Jsonb(payload.attributes))
+
+    if payload.longitude is not None and payload.latitude is not None:
+        assignments.append(
+            "geom = extensions.ST_SetSRID(extensions.ST_MakePoint(%s, %s), 4326)"
         )
-        for row in inspection_rows
-    ]
-    work_orders = [
-        WorkOrderOut(
-            **row,
-            asset_tag=asset_row["asset_tag"],
-            asset_name=asset_row["name"],
-            asset_type_code=asset_row["type_code"],
-            asset_type_label=asset_row["type_label"],
-        )
-        for row in work_order_rows
-    ]
+        params.extend([payload.longitude, payload.latitude])
 
-    return AssetDetailOut(
-        id=asset_row["id"],
-        asset_tag=asset_row["asset_tag"],
-        name=asset_row["name"],
-        status=asset_row["status"],
-        condition_score=asset_row["condition_score"],
-        install_date=asset_row["install_date"],
-        attributes=asset_row["attributes"],
-        longitude=asset_row["longitude"],
-        latitude=asset_row["latitude"],
-        geometry=asset_row["geometry"],
-        asset_type=asset_type,
-        inspections=inspections,
-        work_orders=work_orders,
-        created_at=asset_row["created_at"],
-        updated_at=asset_row["updated_at"],
-    )
+    if not assignments:
+        return existing
+
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"UPDATE gis.assets SET {', '.join(assignments)} WHERE id = %s;",
+                [*params, asset_id],
+            )
+        conn.commit()
+    except psycopg.errors.UniqueViolation as exc:
+        conn.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Asset tag '{payload.asset_tag}' already exists",
+        ) from exc
+
+    return _fetch_asset_detail(conn, asset_id)
+
+
+@router.delete("/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_asset(
+    asset_id: UUID,
+    conn: psycopg.Connection = Depends(get_db),
+) -> Response:
+    """Delete an asset (cascading its inspections and work orders)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM gis.assets WHERE id = %s RETURNING id;",
+            (asset_id,),
+        )
+        deleted = cur.fetchone()
+    if deleted is None:
+        conn.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Asset not found",
+        )
+    conn.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

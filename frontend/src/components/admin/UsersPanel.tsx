@@ -1,0 +1,525 @@
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  Pencil,
+  Plus,
+  Search,
+  ShieldCheck,
+  Trash2,
+  UserCheck,
+  UserX,
+  X,
+} from "lucide-react";
+import type { Role, User, UserInput } from "../../types/admin";
+
+interface UsersPanelProps {
+  users: User[];
+  roles: Role[];
+  loading: boolean;
+  onCreateUser: (input: UserInput) => Promise<void>;
+  onUpdateUser: (id: string, input: UserInput) => Promise<void>;
+  onAssignRoles: (userId: string, roleIds: string[]) => Promise<void>;
+  onDeleteUser: (id: string) => Promise<void>;
+}
+
+export function UsersPanel({
+  users,
+  roles,
+  loading,
+  onCreateUser,
+  onUpdateUser,
+  onAssignRoles,
+  onDeleteUser,
+}: UsersPanelProps) {
+  const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState<string>("all");
+
+  const [userModalOpen, setUserModalOpen] = useState(false);
+  const [editingUser, setEditingUser] = useState<User | null>(null);
+  const [fullName, setFullName] = useState("");
+  const [email, setEmail] = useState("");
+  const [isActive, setIsActive] = useState(true);
+  const [selectedRoleIds, setSelectedRoleIds] = useState<string[]>([]);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const [assignModalUser, setAssignModalUser] = useState<User | null>(null);
+  const [assignRoleIds, setAssignRoleIds] = useState<string[]>([]);
+
+  const roleMap = useMemo(
+    () => new Map(roles.map((role) => [role.id, role])),
+    [roles],
+  );
+
+  const filteredUsers = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return users.filter((user) => {
+      if (roleFilter !== "all" && !user.role_ids.includes(roleFilter)) {
+        return false;
+      }
+      if (!query) return true;
+      return (
+        user.full_name.toLowerCase().includes(query) ||
+        user.email.toLowerCase().includes(query)
+      );
+    });
+  }, [users, search, roleFilter]);
+
+  useEffect(() => {
+    if (!userModalOpen) return;
+    setFormError(null);
+    if (editingUser) {
+      setFullName(editingUser.full_name);
+      setEmail(editingUser.email);
+      setIsActive(editingUser.is_active);
+      setSelectedRoleIds(editingUser.role_ids);
+    } else {
+      setFullName("");
+      setEmail("");
+      setIsActive(true);
+      setSelectedRoleIds(roles[0] ? [roles[0].id] : []);
+    }
+  }, [userModalOpen, editingUser, roles]);
+
+  const toggleRoleSelection = (
+    roleId: string,
+    setter: React.Dispatch<React.SetStateAction<string[]>>,
+  ) => {
+    setter((prev) =>
+      prev.includes(roleId)
+        ? prev.filter((id) => id !== roleId)
+        : [...prev, roleId],
+    );
+  };
+
+  const handleSaveUser = async (event: FormEvent) => {
+    event.preventDefault();
+    setFormError(null);
+
+    if (!fullName.trim()) {
+      setFormError("Full name is required.");
+      return;
+    }
+    if (!email.trim() || !email.includes("@")) {
+      setFormError("A valid email address is required.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const payload: UserInput = {
+        full_name: fullName.trim(),
+        email: email.trim().toLowerCase(),
+        is_active: isActive,
+        role_ids: selectedRoleIds,
+      };
+      if (editingUser) {
+        await onUpdateUser(editingUser.id, payload);
+      } else {
+        await onCreateUser(payload);
+      }
+      setUserModalOpen(false);
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : "Failed to save user.",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const openAssignModal = (user: User) => {
+    setAssignModalUser(user);
+    setAssignRoleIds(user.role_ids);
+  };
+
+  const handleSaveRoleAssignment = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!assignModalUser) return;
+    setSubmitting(true);
+    try {
+      await onAssignRoles(assignModalUser.id, assignRoleIds);
+      setAssignModalUser(null);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleToggleActive = async (user: User) => {
+    await onUpdateUser(user.id, {
+      full_name: user.full_name,
+      email: user.email,
+      is_active: !user.is_active,
+      role_ids: user.role_ids,
+    });
+  };
+
+  const handleDeleteUser = async (user: User) => {
+    if (!window.confirm(`Remove user "${user.full_name}" (${user.email})?`)) {
+      return;
+    }
+    await onDeleteUser(user.id);
+  };
+
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 px-6 py-5">
+        <div>
+          <h2 className="text-lg font-semibold text-slate-900">Users</h2>
+          <p className="text-sm text-slate-600">
+            Create demo users, manage account status, and assign operational
+            roles.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setEditingUser(null);
+            setUserModalOpen(true);
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-slate-800"
+        >
+          <Plus className="h-4 w-4" />
+          New User
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/60 px-6 py-3">
+        <div className="relative w-full sm:max-w-xs">
+          <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search name or email..."
+            className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pr-3 pl-9 text-sm focus:border-slate-900 focus:outline-none"
+          />
+        </div>
+        <select
+          value={roleFilter}
+          onChange={(e) => setRoleFilter(e.target.value)}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700 focus:border-slate-900 focus:outline-none"
+        >
+          <option value="all">All Roles</option>
+          {roles.map((role) => (
+            <option key={role.id} value={role.id}>
+              {role.name}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {loading ? (
+        <div className="p-8 text-center text-sm text-slate-500">
+          Loading users...
+        </div>
+      ) : filteredUsers.length === 0 ? (
+        <div className="p-8 text-center text-sm text-slate-500">
+          No matching users found.
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 text-xs font-semibold tracking-wide text-slate-500 uppercase">
+                <th className="px-6 py-3">User</th>
+                <th className="px-4 py-3">Assigned Roles</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-6 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredUsers.map((user) => (
+                <tr key={user.id} className="hover:bg-slate-50/70">
+                  <td className="px-6 py-4">
+                    <div className="font-medium text-slate-900">
+                      {user.full_name}
+                    </div>
+                    <div className="text-xs text-slate-500">{user.email}</div>
+                  </td>
+                  <td className="px-4 py-4">
+                    {user.role_ids.length === 0 ? (
+                      <span className="text-xs text-slate-400">
+                        No roles assigned
+                      </span>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {user.role_ids.map((roleId) => {
+                          const role = roleMap.get(roleId);
+                          if (!role) return null;
+                          return (
+                            <span
+                              key={roleId}
+                              className="inline-flex items-center rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-800"
+                            >
+                              {role.name}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-4 py-4">
+                    <span
+                      className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                        user.is_active
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      {user.is_active ? "Active" : "Inactive"}
+                    </span>
+                  </td>
+                  <td className="px-6 py-4">
+                    <div className="flex items-center justify-end gap-1">
+                      <button
+                        type="button"
+                        onClick={() => openAssignModal(user)}
+                        title="Assign roles"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5 text-sky-600" />
+                        Assign Roles
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingUser(user);
+                          setUserModalOpen(true);
+                        }}
+                        title="Edit user"
+                        className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleActive(user)}
+                        title={
+                          user.is_active ? "Deactivate user" : "Activate user"
+                        }
+                        className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                      >
+                        {user.is_active ? (
+                          <UserX className="h-4 w-4" />
+                        ) : (
+                          <UserCheck className="h-4 w-4" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteUser(user)}
+                        title="Delete user"
+                        className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {userModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg overflow-hidden rounded-xl bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+              <h3 className="text-lg font-semibold text-slate-900">
+                {editingUser ? `Edit "${editingUser.full_name}"` : "Create User"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setUserModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveUser} className="space-y-4 px-6 py-5">
+              {formError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+                  {formError}
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Full Name *
+                </label>
+                <input
+                  type="text"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="e.g. Morgan Ellis"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Email *
+                </label>
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="morgan.ellis@roanoke-gis.demo"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                  Roles
+                </label>
+                <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  {roles.map((role) => (
+                    <label
+                      key={role.id}
+                      className="flex cursor-pointer items-start gap-2.5 text-sm"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedRoleIds.includes(role.id)}
+                        onChange={() =>
+                          toggleRoleSelection(role.id, setSelectedRoleIds)
+                        }
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300"
+                      />
+                      <div>
+                        <div className="font-medium text-slate-900">
+                          {role.name}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          {role.description}
+                        </div>
+                      </div>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={isActive}
+                  onChange={(e) => setIsActive(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300"
+                />
+                Account active
+              </label>
+
+              <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setUserModalOpen(false)}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {submitting
+                    ? "Saving..."
+                    : editingUser
+                      ? "Save Changes"
+                      : "Create User"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {assignModalUser && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md overflow-hidden rounded-xl bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+              <div>
+                <h3 className="text-lg font-semibold text-slate-900">
+                  Assign Roles
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {assignModalUser.full_name} ({assignModalUser.email})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssignModalUser(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form
+              onSubmit={handleSaveRoleAssignment}
+              className="space-y-4 px-6 py-5"
+            >
+              <div className="space-y-2">
+                {roles.map((role) => (
+                  <label
+                    key={role.id}
+                    className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 hover:bg-slate-100/70"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={assignRoleIds.includes(role.id)}
+                      onChange={() =>
+                        toggleRoleSelection(role.id, setAssignRoleIds)
+                      }
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300"
+                    />
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-medium text-slate-900">
+                          {role.name}
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-500">
+                          {role.code}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-xs text-slate-600">
+                        {role.permissions.length} permission(s)
+                      </p>
+                    </div>
+                  </label>
+                ))}
+              </div>
+              <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setAssignModalUser(null)}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {submitting ? "Updating..." : "Save Role Assignment"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
