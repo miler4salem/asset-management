@@ -42,15 +42,15 @@ export class ApiError extends Error {
   }
 }
 
-interface RequestOptions extends RequestInit {
+export interface RequestOptions extends RequestInit {
   timeoutMs?: number;
   skipAuth?: boolean;
 }
 
-export async function apiRequest<T>(
+export async function apiFetchResponse(
   path: string,
   options: RequestOptions = {},
-): Promise<T> {
+): Promise<Response> {
   const { timeoutMs = 15000, skipAuth = false, headers, ...init } = options;
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -64,8 +64,6 @@ export async function apiRequest<T>(
       ...init,
       signal: controller.signal,
       headers: {
-        Accept: "application/json",
-        ...(init.body ? { "Content-Type": "application/json" } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...headers,
       },
@@ -99,11 +97,7 @@ export async function apiRequest<T>(
       throw new ApiError(response.status, message);
     }
 
-    if (response.status === 204) {
-      return undefined as T;
-    }
-
-    return (await response.json()) as T;
+    return response;
   } catch (error) {
     if (error instanceof ApiError) {
       throw error;
@@ -120,6 +114,26 @@ export async function apiRequest<T>(
   } finally {
     window.clearTimeout(timeoutId);
   }
+}
+
+export async function apiRequest<T>(
+  path: string,
+  options: RequestOptions = {},
+): Promise<T> {
+  const response = await apiFetchResponse(path, {
+    ...options,
+    headers: {
+      Accept: "application/json",
+      ...(options.body ? { "Content-Type": "application/json" } : {}),
+      ...options.headers,
+    },
+  });
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
 }
 
 export interface HealthResponse {

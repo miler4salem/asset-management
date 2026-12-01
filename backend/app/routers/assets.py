@@ -623,6 +623,7 @@ def create_asset(
     conn: psycopg.Connection = Depends(get_db),
 ) -> AssetDetailOut:
     """Create a new Point spatial asset in `gis.assets`."""
+    tag = (payload.asset_tag or "").strip().upper()
     try:
         with conn.cursor() as cur:
             enforce_row_limit(cur, "assets", MAX_ASSETS, "assets")
@@ -637,7 +638,6 @@ def create_asset(
                     detail="Asset type not found",
                 )
 
-            tag = (payload.asset_tag or "").strip().upper()
             if not tag:
                 tag = _generate_next_asset_tag(
                     cur, payload.asset_type_id, type_row["code"]
@@ -688,7 +688,7 @@ def create_asset(
         conn.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Asset tag '{payload.asset_tag}' already exists",
+            detail=f"Asset tag '{tag}' already exists",
         ) from exc
 
     return _fetch_asset_detail(conn, inserted["id"])
@@ -716,6 +716,7 @@ def update_asset(
 
     assignments: list[str] = []
     params: list[Any] = []
+    cleaned_tag: str | None = None
 
     if "asset_tag" in payload.model_fields_set and payload.asset_tag is not None:
         cleaned_tag = payload.asset_tag.strip().upper()
@@ -784,7 +785,7 @@ def update_asset(
         conn.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Asset tag '{payload.asset_tag}' already exists",
+            detail=f"Asset tag '{cleaned_tag or payload.asset_tag}' already exists",
         ) from exc
 
     return _fetch_asset_detail(conn, asset_id)

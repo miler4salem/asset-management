@@ -20,6 +20,9 @@ from app.schemas import UserRoleSummaryOut, booleans_to_permissions
 PBKDF2_ALGORITHM = "pbkdf2_sha256"
 PBKDF2_ITERATIONS = 200_000
 PBKDF2_DKLEN = 32
+DUMMY_PASSWORD_HASH = (
+    f"{PBKDF2_ALGORITHM}${PBKDF2_ITERATIONS}${'0' * 32}${'0' * (PBKDF2_DKLEN * 2)}"
+)
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -32,6 +35,10 @@ class CurrentUser(BaseModel):
     role_ids: list[UUID] = Field(default_factory=list)
     roles: list[UserRoleSummaryOut] = Field(default_factory=list)
     permissions: list[str] = Field(default_factory=list)
+
+    @property
+    def is_admin(self) -> bool:
+        return any(role.code == "ADMIN" for role in self.roles)
 
 
 def hash_password(password: str) -> str:
@@ -274,7 +281,7 @@ def require_admin_role(
     current_user: CurrentUser = Depends(get_current_user),
 ) -> CurrentUser:
     """Dependency restricting access exclusively to users holding the ADMIN role."""
-    if not any(role.code == "ADMIN" for role in current_user.roles):
+    if not current_user.is_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="System Administrator role required",

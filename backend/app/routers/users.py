@@ -55,24 +55,47 @@ def _fetch_user_by_id(conn: psycopg.Connection, user_id: UUID) -> UserOut:
     return UserOut.model_validate(row)
 
 
+def _target_is_admin(user: UserOut) -> bool:
+    return any(role.code == "ADMIN" for role in user.roles)
+
+
 def _validate_and_sync_user_roles(
     cur: psycopg.Cursor[Any],
     user_id: UUID,
     role_ids: list[UUID],
+    *,
+    current_user: CurrentUser,
 ) -> None:
     unique_role_ids = list(dict.fromkeys(role_ids))
+    found_by_id: dict[UUID, str] = {}
     if unique_role_ids:
         cur.execute(
-            "SELECT id FROM public.roles WHERE id = ANY(%s);",
+            "SELECT id, code FROM public.roles WHERE id = ANY(%s);",
             (unique_role_ids,),
         )
-        found_ids = {row["id"] for row in cur.fetchall()}
-        missing = [str(rid) for rid in unique_role_ids if rid not in found_ids]
+        found_by_id = {row["id"]: row["code"] for row in cur.fetchall()}
+        missing = [str(rid) for rid in unique_role_ids if rid not in found_by_id]
         if missing:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Unknown role_id(s): {', '.join(missing)}",
             )
+
+    assigned_codes = {found_by_id[rid] for rid in unique_role_ids}
+    if "ADMIN" in assigned_codes and not current_user.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only System Administrators can assign the System Administrator role",
+        )
+    if (
+        user_id == current_user.id
+        and current_user.is_admin
+        and "ADMIN" not in assigned_codes
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot remove the System Administrator role from your own account",
+        )
 
     cur.execute("DELETE FROM public.user_roles WHERE user_id = %s;", (user_id,))
     for rid in unique_role_ids:
@@ -137,7 +160,7 @@ def get_user(
 @router.post("", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 def create_user(
     payload: UserCreate,
-    _current_user: CurrentUser = Depends(require_permission("users:manage")),
+    current_user: CurrentUser = Depends(require_permission("users:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> UserOut:
     """Create a user account and assign initial roles."""
@@ -155,7 +178,9 @@ def create_user(
             )
             inserted = cur.fetchone()
             user_id = inserted["id"]
-            _validate_and_sync_user_roles(cur, user_id, payload.role_ids)
+            _validate_and_sync_user_roles(
+                cur, user_id, payload.role_ids, current_user=current_user
+            )
         conn.commit()
     except HTTPException:
         conn.rollback()
@@ -174,11 +199,25 @@ def create_user(
 def update_user(
     user_id: UUID,
     payload: UserUpdate,
-    _current_user: CurrentUser = Depends(require_permission("users:manage")),
+    current_user: CurrentUser = Depends(require_permission("users:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> UserOut:
     """Update user profile fields and optionally replace their assigned roles."""
-    _fetch_user_by_id(conn, user_id)
+    existing = _fetch_user_by_id(conn, user_id)
+    if _target_is_admin(existing) and not current_user.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only System Administrators can modify System Administrator accounts",
+        )
+    if (
+        user_id == current_user.id
+        and "is_active" in payload.model_fields_set
+        and payload.is_active is False
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot deactivate your own active account",
+        )
 
     assignments: list[str] = []
     params: list[Any] = []
@@ -204,7 +243,7 @@ def update_user(
     )
 
     if not assignments and not roles_updated:
-        return _fetch_user_by_id(conn, user_id)
+        return existing
 
     try:
         with conn.cursor() as cur:
@@ -220,7 +259,9 @@ def update_user(
                 )
 
             if roles_updated and payload.role_ids is not None:
-                _validate_and_sync_user_roles(cur, user_id, payload.role_ids)
+                _validate_and_sync_user_roles(
+                    cur, user_id, payload.role_ids, current_user=current_user
+                )
         conn.commit()
     except HTTPException:
         conn.rollback()
@@ -239,15 +280,22 @@ def update_user(
 def assign_user_roles(
     user_id: UUID,
     payload: UserRoleAssignment,
-    _current_user: CurrentUser = Depends(require_permission("users:manage")),
+    current_user: CurrentUser = Depends(require_permission("users:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> UserOut:
     """Replace the set of roles assigned to a user."""
-    _fetch_user_by_id(conn, user_id)
+    existing = _fetch_user_by_id(conn, user_id)
+    if _target_is_admin(existing) and not current_user.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only System Administrators can modify System Administrator accounts",
+        )
 
     try:
         with conn.cursor() as cur:
-            _validate_and_sync_user_roles(cur, user_id, payload.role_ids)
+            _validate_and_sync_user_roles(
+                cur, user_id, payload.role_ids, current_user=current_user
+            )
             cur.execute(
                 "UPDATE public.users SET updated_at = now() WHERE id = %s;",
                 (user_id,),
@@ -271,6 +319,12 @@ def delete_user(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Cannot delete your own active account",
+        )
+    existing = _fetch_user_by_id(conn, user_id)
+    if _target_is_admin(existing) and not current_user.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only System Administrators can delete System Administrator accounts",
         )
     with conn.cursor() as cur:
         cur.execute(

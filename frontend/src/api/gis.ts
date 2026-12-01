@@ -1,4 +1,3 @@
-import { API_BASE_URL } from "../config/map";
 import type {
   AssetCreateInput,
   AssetDetail,
@@ -13,7 +12,7 @@ import type {
   WorkOrderCreateInput,
   WorkOrderUpdateInput,
 } from "../types/gis";
-import { ApiError, apiRequest, clearAuthToken, getAuthToken } from "./client";
+import { apiFetchResponse, apiRequest } from "./client";
 
 function buildAssetQueryString(filters: AssetFilterParams = {}): string {
   const params = new URLSearchParams();
@@ -150,34 +149,15 @@ export async function downloadAssetsExport(
   format: "geojson" | "csv",
   filters: AssetFilterParams = {},
 ): Promise<void> {
-  const token = getAuthToken();
   const params = new URLSearchParams(
     buildAssetQueryString(filters).replace(/^\?/, ""),
   );
   params.set("format", format);
 
-  const response = await fetch(
-    `${API_BASE_URL}/api/assets/export?${params.toString()}`,
-    {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    },
+  const response = await apiFetchResponse(
+    `/api/assets/export?${params.toString()}`,
+    { timeoutMs: 30000 },
   );
-
-  if (!response.ok) {
-    let message = `Export failed with HTTP ${response.status}`;
-    try {
-      const body = (await response.json()) as { detail?: string };
-      if (typeof body.detail === "string" && body.detail.trim()) {
-        message = body.detail;
-      }
-    } catch {
-      // Ignore non-JSON error body
-    }
-    if (response.status === 401) {
-      clearAuthToken();
-    }
-    throw new ApiError(response.status, message);
-  }
 
   const blob = await response.blob();
   const objectUrl = window.URL.createObjectURL(blob);

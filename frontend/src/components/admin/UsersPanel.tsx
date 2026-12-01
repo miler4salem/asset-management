@@ -15,22 +15,26 @@ interface UsersPanelProps {
   users: User[];
   roles: Role[];
   loading: boolean;
+  currentUserId: string;
   canManageUsers?: boolean;
   onCreateUser: (input: UserInput) => Promise<void>;
   onUpdateUser: (id: string, input: UserInput) => Promise<void>;
   onAssignRoles: (userId: string, roleIds: string[]) => Promise<void>;
   onDeleteUser: (id: string) => Promise<void>;
+  onNotify: (kind: "success" | "error", text: string) => void;
 }
 
 export function UsersPanel({
   users,
   roles,
   loading,
+  currentUserId,
   canManageUsers = true,
   onCreateUser,
   onUpdateUser,
   onAssignRoles,
   onDeleteUser,
+  onNotify,
 }: UsersPanelProps) {
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<string>("all");
@@ -47,6 +51,8 @@ export function UsersPanel({
 
   const [assignModalUser, setAssignModalUser] = useState<User | null>(null);
   const [assignRoleIds, setAssignRoleIds] = useState<string[]>([]);
+  const [assignError, setAssignError] = useState<string | null>(null);
+  const [busyUserId, setBusyUserId] = useState<string | null>(null);
 
   const roleMap = useMemo(
     () => new Map(roles.map((role) => [role.id, role])),
@@ -140,6 +146,7 @@ export function UsersPanel({
   };
 
   const openAssignModal = (user: User) => {
+    setAssignError(null);
     setAssignModalUser(user);
     setAssignRoleIds(user.role_ids);
   };
@@ -147,29 +154,51 @@ export function UsersPanel({
   const handleSaveRoleAssignment = async (event: FormEvent) => {
     event.preventDefault();
     if (!assignModalUser) return;
+    setAssignError(null);
     setSubmitting(true);
     try {
       await onAssignRoles(assignModalUser.id, assignRoleIds);
       setAssignModalUser(null);
+    } catch (err) {
+      setAssignError(
+        err instanceof Error ? err.message : "Failed to update role assignment.",
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleToggleActive = async (user: User) => {
-    await onUpdateUser(user.id, {
-      full_name: user.full_name,
-      email: user.email,
-      is_active: !user.is_active,
-      role_ids: user.role_ids,
-    });
+    if (user.id === currentUserId && user.is_active) return;
+    setBusyUserId(user.id);
+    try {
+      await onUpdateUser(user.id, {
+        full_name: user.full_name,
+        email: user.email,
+        is_active: !user.is_active,
+        role_ids: user.role_ids,
+      });
+    } catch (err) {
+      onNotify(
+        "error",
+        err instanceof Error ? err.message : "Failed to update user status.",
+      );
+    } finally {
+      setBusyUserId(null);
+    }
   };
 
   const handleDeleteUser = async (user: User) => {
+    if (user.id === currentUserId) return;
     if (!window.confirm(`Remove user "${user.full_name}" (${user.email})?`)) {
       return;
     }
-    await onDeleteUser(user.id);
+    setBusyUserId(user.id);
+    try {
+      await onDeleteUser(user.id);
+    } finally {
+      setBusyUserId(null);
+    }
   };
 
   return (
@@ -246,7 +275,11 @@ export function UsersPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredUsers.map((user) => (
+              {filteredUsers.map((user) => {
+                const isSelf = user.id === currentUserId;
+                const isBusy = busyUserId === user.id;
+                const deactivateBlocked = isSelf && user.is_active;
+                return (
                 <tr key={user.id} className="hover:bg-slate-50/70">
                   <td className="px-6 py-4">
                     <div className="font-medium text-slate-900">
@@ -293,8 +326,9 @@ export function UsersPanel({
                         <button
                           type="button"
                           onClick={() => openAssignModal(user)}
+                          disabled={isBusy}
                           title="Assign roles"
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
                         >
                           <ShieldCheck className="h-3.5 w-3.5 text-sky-600" />
                           Assign Roles
@@ -305,18 +339,28 @@ export function UsersPanel({
                             setEditingUser(user);
                             setUserModalOpen(true);
                           }}
+                          disabled={isBusy}
                           title="Edit user"
-                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
                         >
                           <Pencil className="h-4 w-4" />
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleToggleActive(user)}
+                          disabled={isBusy || deactivateBlocked}
                           title={
-                            user.is_active ? "Deactivate user" : "Activate user"
+                            deactivateBlocked
+                              ? "Cannot deactivate your own active account"
+                              : user.is_active
+                                ? "Deactivate user"
+                                : "Activate user"
                           }
-                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                          className={`rounded-lg p-1.5 ${
+                            isBusy || deactivateBlocked
+                              ? "cursor-not-allowed text-slate-300"
+                              : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                          }`}
                         >
                           {user.is_active ? (
                             <UserX className="h-4 w-4" />
@@ -327,8 +371,17 @@ export function UsersPanel({
                         <button
                           type="button"
                           onClick={() => void handleDeleteUser(user)}
-                          title="Delete user"
-                          className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                          disabled={isBusy || isSelf}
+                          title={
+                            isSelf
+                              ? "Cannot delete your own active account"
+                              : "Delete user"
+                          }
+                          className={`rounded-lg p-1.5 ${
+                            isBusy || isSelf
+                              ? "cursor-not-allowed text-slate-300"
+                              : "text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                          }`}
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -338,7 +391,8 @@ export function UsersPanel({
                     )}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -510,6 +564,11 @@ export function UsersPanel({
               onSubmit={handleSaveRoleAssignment}
               className="space-y-4 px-6 py-5"
             >
+              {assignError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+                  {assignError}
+                </div>
+              )}
               <div className="space-y-2">
                 {roles.map((role) => (
                   <label

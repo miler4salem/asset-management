@@ -223,6 +223,8 @@ def _extract_point_coords(
         if (
             not isinstance(coords, (list, tuple))
             or len(coords) < 2
+            or isinstance(coords[0], bool)
+            or isinstance(coords[1], bool)
             or not isinstance(coords[0], (int, float))
             or not isinstance(coords[1], (int, float))
         ):

@@ -93,6 +93,7 @@ export interface Role {
   description: string;
   permissions: PermissionKey[];
   is_system: boolean;
+  user_count?: number;
   created_at: string;
   updated_at: string;
 }

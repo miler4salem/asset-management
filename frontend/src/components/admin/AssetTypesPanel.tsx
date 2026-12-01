@@ -10,6 +10,7 @@ interface AssetTypesPanelProps {
   onCreate: (input: AssetTypeInput) => Promise<void>;
   onUpdate: (id: string, input: AssetTypeInput) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onNotify: (kind: "success" | "error", text: string) => void;
 }
 
 export function AssetTypesPanel({
@@ -19,6 +20,7 @@ export function AssetTypesPanel({
   onCreate,
   onUpdate,
   onDelete,
+  onNotify,
 }: AssetTypesPanelProps) {
   const [search, setSearch] = useState("");
   const [showArchived, setShowArchived] = useState(true);
@@ -69,6 +71,11 @@ export function AssetTypesPanel({
         field_schema: item.field_schema,
         is_active: !item.is_active,
       });
+    } catch (error) {
+      onNotify(
+        "error",
+        error instanceof Error ? error.message : "Could not update asset type.",
+      );
     } finally {
       setBusyId(null);
     }

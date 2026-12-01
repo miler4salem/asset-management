@@ -114,11 +114,18 @@ def get_role(
 @router.post("", response_model=RoleOut, status_code=status.HTTP_201_CREATED)
 def create_role(
     payload: RoleCreate,
-    _current_user: CurrentUser = Depends(require_permission("roles:manage")),
+    current_user: CurrentUser = Depends(require_permission("roles:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> RoleOut:
     """Create a new custom role."""
     bool_cols = _resolve_create_booleans(payload)
+    if not current_user.is_admin:
+        for perm_key, col in PERMISSION_COLUMN_MAP.items():
+            if bool_cols[col] and perm_key not in current_user.permissions:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Cannot grant permissions you do not hold",
+                )
 
     try:
         with conn.cursor() as cur:
@@ -170,11 +177,16 @@ def create_role(
 def update_role(
     role_id: UUID,
     payload: RoleUpdate,
-    _current_user: CurrentUser = Depends(require_permission("roles:manage")),
+    current_user: CurrentUser = Depends(require_permission("roles:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> RoleOut:
     """Update an existing role's metadata or permission flags."""
     existing = _fetch_role_by_id(conn, role_id)
+    if existing.is_system and not current_user.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only System Administrators can modify system roles",
+        )
 
     assignments: list[str] = []
     params: list[Any] = []
@@ -207,6 +219,20 @@ def update_role(
             val = getattr(payload, col)
             if val is not None:
                 bool_updates[col] = bool(val)
+
+    if existing.code == "ADMIN" and any(not val for val in bool_updates.values()):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot revoke permissions from the System Administrator role",
+        )
+
+    if not current_user.is_admin:
+        for perm_key, col in PERMISSION_COLUMN_MAP.items():
+            if bool_updates.get(col) and perm_key not in current_user.permissions:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Cannot grant permissions you do not hold",
+                )
 
     for col, val in bool_updates.items():
         assignments.append(f"{col} = %s")
@@ -254,7 +280,14 @@ def delete_role(
             ),
         )
 
-    with conn.cursor() as cur:
-        cur.execute("DELETE FROM public.roles WHERE id = %s;", (role_id,))
-    conn.commit()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM public.roles WHERE id = %s;", (role_id,))
+        conn.commit()
+    except psycopg.errors.ForeignKeyViolation as exc:
+        conn.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot delete role while users are still assigned to it.",
+        ) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -17,14 +17,16 @@ def get_db() -> Iterator[psycopg.Connection]:
         )
 
     try:
-        with psycopg.connect(
+        conn = psycopg.connect(
             database_url,
             row_factory=dict_row,
             connect_timeout=10,
-        ) as conn:
-            yield conn
+        )
     except psycopg.Error as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Database connection failed: {type(exc).__name__}",
         ) from exc
+
+    with conn:
+        yield conn

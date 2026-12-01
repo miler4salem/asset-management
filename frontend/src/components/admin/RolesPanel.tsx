@@ -46,6 +46,7 @@ export function RolesPanel({
   const [permissions, setPermissions] = useState<PermissionKey[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [busyRoleId, setBusyRoleId] = useState<string | null>(null);
 
   const userCountByRole = useMemo(() => {
     const counts = new Map<string, number>();
@@ -135,12 +136,17 @@ export function RolesPanel({
   };
 
   const handleDeleteRole = async (role: Role) => {
-    const assignedCount = userCountByRole.get(role.id) ?? 0;
+    const assignedCount = role.user_count ?? userCountByRole.get(role.id) ?? 0;
     if (role.is_system || assignedCount > 0) return;
     if (!window.confirm(`Delete role "${role.name}" (${role.code})?`)) {
       return;
     }
-    await onDeleteRole(role.id);
+    setBusyRoleId(role.id);
+    try {
+      await onDeleteRole(role.id);
+    } finally {
+      setBusyRoleId(null);
+    }
   };
 
   return (
@@ -198,8 +204,10 @@ export function RolesPanel({
       ) : (
         <div className="grid gap-4 p-6 md:grid-cols-2">
           {filteredRoles.map((role) => {
-            const assignedCount = userCountByRole.get(role.id) ?? 0;
-            const deleteBlocked = role.is_system || assignedCount > 0;
+            const assignedCount =
+              role.user_count ?? userCountByRole.get(role.id) ?? 0;
+            const isBusy = busyRoleId === role.id;
+            const deleteBlocked = isBusy || role.is_system || assignedCount > 0;
             return (
               <div
                 key={role.id}
@@ -233,8 +241,9 @@ export function RolesPanel({
                             setEditingRole(role);
                             setModalOpen(true);
                           }}
+                          disabled={isBusy}
                           title="Edit role"
-                          className="rounded-lg p-1.5 text-slate-500 hover:bg-white hover:text-slate-900"
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-white hover:text-slate-900 disabled:opacity-50"
                         >
                           <Pencil className="h-4 w-4" />
                         </button>

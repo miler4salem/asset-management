@@ -26,7 +26,7 @@ JOIN public.roles AS r
 WHERE LOWER(u.email) = LOWER('casey.park@roanoke-gis.demo')
 ON CONFLICT (user_id, role_id) DO NOTHING;
 
--- 3. Set salted PBKDF2-HMAC-SHA256 hashes (RoanokeDemo!2026) only where unset
+-- 3. Set salted PBKDF2-HMAC-SHA256 demo hashes only where unset
 WITH demo_passwords (email, password_hash) AS (
     VALUES
         (

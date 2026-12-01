@@ -46,8 +46,6 @@ const DEMO_ACCOUNTS: DemoAccount[] = [
   },
 ];
 
-const DEMO_PASSWORD_DEFAULT = "RoanokeDemo!2026";
-
 interface LoginScreenProps {
   health: ApiHealthState;
   onRetryHealth: () => void;
@@ -66,6 +64,7 @@ export function LoginScreen({
   const [error, setError] = useState<string | null>(null);
 
   const demoLoginEnabled = import.meta.env.VITE_ENABLE_DEMO_LOGIN === "true";
+  const demoPassword = import.meta.env.VITE_DEMO_PASSWORD ?? "";
 
   const statusStyles = {
     checking: {
@@ -109,7 +108,9 @@ export function LoginScreen({
 
   const handleQuickFill = (account: DemoAccount) => {
     setEmail(account.email);
-    setPassword(DEMO_PASSWORD_DEFAULT);
+    if (demoPassword) {
+      setPassword(demoPassword);
+    }
     setError(null);
   };
 

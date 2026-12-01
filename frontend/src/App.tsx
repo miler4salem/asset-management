@@ -266,10 +266,22 @@ export function App() {
     );
   };
 
+  const refreshCurrentUserProfile = useCallback(async () => {
+    try {
+      const me = await fetchCurrentUser();
+      setAuthUser(me);
+    } catch {
+      // Non-fatal; 401 is handled by client unauthorizedHandler
+    }
+  }, []);
+
   const handleUpdateUser = async (id: string, input: UserInput) => {
     const { item, mode } = await updateUser(id, input);
     setUsers((prev) => prev.map((u) => (u.id === id ? item : u)));
     setUsersMode(mode);
+    if (authUser && id === authUser.id) {
+      await refreshCurrentUserProfile();
+    }
     notify(
       "success",
       `Updated user "${item.full_name}"${mode === "sandbox" ? " (local sandbox)" : ""}.`,
@@ -280,6 +292,9 @@ export function App() {
     const { item, mode } = await assignUserRoles(userId, roleIds);
     setUsers((prev) => prev.map((u) => (u.id === userId ? item : u)));
     setUsersMode(mode);
+    if (authUser && userId === authUser.id) {
+      await refreshCurrentUserProfile();
+    }
     notify(
       "success",
       `Updated roles for "${item.full_name}"${mode === "sandbox" ? " (local sandbox)" : ""}.`,
@@ -314,6 +329,9 @@ export function App() {
     const { item, mode } = await updateRole(id, input);
     setRoles((prev) => prev.map((r) => (r.id === id ? item : r)));
     setRolesMode(mode);
+    if (authUser && authUser.role_ids.includes(id)) {
+      await refreshCurrentUserProfile();
+    }
     notify(
       "success",
       `Updated role "${item.name}"${mode === "sandbox" ? " (local sandbox)" : ""}.`,
@@ -479,6 +497,7 @@ export function App() {
               onCreate={handleCreateAssetType}
               onUpdate={handleUpdateAssetType}
               onDelete={handleDeleteAssetType}
+              onNotify={notify}
             />
           )}
 
@@ -487,11 +506,13 @@ export function App() {
               users={users}
               roles={roles}
               loading={loadingData}
+              currentUserId={authUser.id}
               canManageUsers={canManageUsers}
               onCreateUser={handleCreateUser}
               onUpdateUser={handleUpdateUser}
               onAssignRoles={handleAssignRoles}
               onDeleteUser={handleDeleteUser}
+              onNotify={notify}
             />
           )}
 
