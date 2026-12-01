@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import {
   BookOpen,
+  CalendarClock,
   Database,
   ExternalLink,
   Layers,
@@ -10,7 +11,7 @@ import {
   Users,
 } from "lucide-react";
 
-export type AdminSection = "asset-types" | "users" | "roles";
+export type AdminSection = "asset-types" | "automation" | "users" | "roles";
 
 interface AdminLayoutProps {
   activeSection: AdminSection;
@@ -51,7 +52,7 @@ export function AdminLayout({
     id: AdminSection;
     label: string;
     description: string;
-    count: number;
+    count?: number;
     icon: typeof Layers;
     visible: boolean;
     readOnly: boolean;
@@ -62,6 +63,14 @@ export function AdminLayout({
       description: "Schemas, colors & geometry",
       count: counts.assetTypes,
       icon: Layers,
+      visible: true,
+      readOnly: !permissions.canManageAssetTypes,
+    },
+    {
+      id: "automation",
+      label: "Automation",
+      description: "Schedules & result codes",
+      icon: CalendarClock,
       visible: true,
       readOnly: !permissions.canManageAssetTypes,
     },
@@ -136,15 +145,17 @@ export function AdminLayout({
                           </div>
                         </div>
                       </div>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
-                          isActive
-                            ? "bg-white/15 text-white"
-                            : "bg-slate-100 text-slate-700"
-                        }`}
-                      >
-                        {item.count}
-                      </span>
+                      {item.count !== undefined && (
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
+                            isActive
+                              ? "bg-white/15 text-white"
+                              : "bg-slate-100 text-slate-700"
+                          }`}
+                        >
+                          {item.count}
+                        </span>
+                      )}
                     </button>
                   );
                 })}

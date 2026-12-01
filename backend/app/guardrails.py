@@ -10,6 +10,8 @@ MAX_INSPECTIONS = 2000
 MAX_WORK_ORDERS = 1000
 MAX_USERS = 50
 MAX_ROLES = 30
+MAX_RESULT_CODES = 50
+MAX_SCHEDULES = 50
 
 MAX_FIELD_SCHEMA_ITEMS = 25
 MAX_ATTRIBUTES_KEYS = 40
@@ -23,6 +25,8 @@ _ALLOWED_COUNT_QUERIES: dict[str, str] = {
     "work_orders": "SELECT COUNT(*)::int AS cnt FROM public.work_orders;",
     "users": "SELECT COUNT(*)::int AS cnt FROM public.users;",
     "roles": "SELECT COUNT(*)::int AS cnt FROM public.roles;",
+    "result_codes": "SELECT COUNT(*)::int AS cnt FROM public.inspection_result_codes;",
+    "schedules": "SELECT COUNT(*)::int AS cnt FROM public.maintenance_schedules;",
 }
 
 

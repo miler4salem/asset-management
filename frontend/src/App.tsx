@@ -28,6 +28,7 @@ import { LoginScreen } from "./components/LoginScreen";
 import { ToastBanner, type ToastMessage } from "./components/ToastBanner";
 import { AdminLayout, type AdminSection } from "./components/admin/AdminLayout";
 import { AssetTypesPanel } from "./components/admin/AssetTypesPanel";
+import { AutomationPanel } from "./components/admin/AutomationPanel";
 import { RolesPanel } from "./components/admin/RolesPanel";
 import { UsersPanel } from "./components/admin/UsersPanel";
 import type {
@@ -41,9 +42,20 @@ import type {
   User,
   UserInput,
 } from "./types/admin";
+import type {
+  MapNavigationTarget,
+  OfficeNavigationTarget,
+  OfficeSection,
+} from "./types/gis";
 
 const MapView = lazy(() =>
   import("./components/map/MapView").then((m) => ({ default: m.MapView })),
+);
+
+const OfficeView = lazy(() =>
+  import("./components/office/OfficeView").then((m) => ({
+    default: m.OfficeView,
+  })),
 );
 
 function hasAnyAdminPermission(user: AuthUser): boolean {
@@ -63,6 +75,9 @@ export function App() {
   const [activeView, setActiveView] = useState<TopView>("admin");
   const [activeSection, setActiveSection] =
     useState<AdminSection>("asset-types");
+  const [officeTarget, setOfficeTarget] =
+    useState<OfficeNavigationTarget | null>(null);
+  const [mapTarget, setMapTarget] = useState<MapNavigationTarget | null>(null);
 
   const [health, setHealth] = useState<ApiHealthState>({ status: "checking" });
   const [loadingData, setLoadingData] = useState(false);
@@ -90,6 +105,8 @@ export function App() {
     setAssetTypes([]);
     setRoles([]);
     setUsers([]);
+    setOfficeTarget(null);
+    setMapTarget(null);
   }, []);
 
   useEffect(() => {
@@ -149,12 +166,45 @@ export function App() {
   const applyAuthenticatedUser = useCallback(
     async (user: AuthUser) => {
       setAuthUser(user);
-      setActiveView(hasAnyAdminPermission(user) ? "admin" : "map");
+      const defaultView: TopView = hasAnyAdminPermission(user)
+        ? "admin"
+        : user.permissions.includes("inspections:create") ||
+            user.permissions.includes("work_orders:manage")
+          ? "office"
+          : "map";
+      setActiveView(defaultView);
       setActiveSection("asset-types");
       await loadPermittedData(user);
     },
     [loadPermittedData],
   );
+
+  const handleOpenInOffice = useCallback(
+    (target: {
+      section: OfficeSection;
+      assetId: string;
+      assetLabel: string;
+      action?: "log-inspection" | "create-work-order";
+    }) => {
+      setOfficeTarget((prev) => ({
+        section: target.section,
+        assetId: target.assetId,
+        assetLabel: target.assetLabel,
+        action: target.action,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+      setActiveView("office");
+    },
+    [],
+  );
+
+  const handleLocateOnMap = useCallback((assetId: string) => {
+    setMapTarget((prev) => ({
+      assetId,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+    setActiveView("map");
+  }, []);
 
   useEffect(() => {
     void runHealthCheck();
@@ -383,6 +433,26 @@ export function App() {
           <MapView
             assetTypes={assetTypes}
             currentUser={authUser}
+            focusTarget={mapTarget}
+            onOpenInOffice={handleOpenInOffice}
+            onNotify={notify}
+            onRefreshAssetTypes={handleRefreshAssetTypes}
+          />
+        </Suspense>
+      ) : activeView === "office" ? (
+        <Suspense
+          fallback={
+            <div className="flex h-[calc(100vh-65px)] items-center justify-center text-sm text-slate-500">
+              Loading office operations workspace...
+            </div>
+          }
+        >
+          <OfficeView
+            assetTypes={assetTypes}
+            currentUser={authUser}
+            navigationTarget={officeTarget}
+            onLocateOnMap={handleLocateOnMap}
+            onSwitchToMap={() => setActiveView("map")}
             onNotify={notify}
             onRefreshAssetTypes={handleRefreshAssetTypes}
           />
@@ -415,6 +485,14 @@ export function App() {
               onCreate={handleCreateAssetType}
               onUpdate={handleUpdateAssetType}
               onDelete={handleDeleteAssetType}
+              onNotify={notify}
+            />
+          )}
+
+          {activeSection === "automation" && (
+            <AutomationPanel
+              assetTypes={assetTypes}
+              canManage={canManageAssetTypes}
               onNotify={notify}
             />
           )}

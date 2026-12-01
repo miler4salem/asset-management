@@ -188,43 +188,69 @@ def _fetch_asset_detail(
     """
     inspections_query = """
         SELECT
-            id,
-            asset_id,
-            inspector_name,
-            condition_score,
-            notes,
-            inspected_at,
-            created_at
-        FROM public.inspections
-        WHERE asset_id = %s
-        ORDER BY inspected_at DESC, created_at DESC;
+            i.id,
+            i.asset_id,
+            i.inspector_name,
+            i.status,
+            i.condition_score,
+            i.notes,
+            i.due_date,
+            (i.status = 'scheduled' AND i.due_date IS NOT NULL AND i.due_date < CURRENT_DATE) AS is_overdue,
+            i.inspected_at,
+            i.result_code_id,
+            rc.code AS result_code,
+            rc.label AS result_code_label,
+            rc.color AS result_code_color,
+            i.schedule_id,
+            ms.name AS schedule_name,
+            i.triggered_by_inspection_id,
+            i.created_at
+        FROM public.inspections AS i
+        LEFT JOIN public.inspection_result_codes AS rc
+            ON rc.id = i.result_code_id
+        LEFT JOIN public.maintenance_schedules AS ms
+            ON ms.id = i.schedule_id
+        WHERE i.asset_id = %s
+        ORDER BY
+            CASE i.status
+                WHEN 'scheduled' THEN 0
+                WHEN 'completed' THEN 1
+                ELSE 2
+            END,
+            i.due_date ASC NULLS LAST,
+            i.inspected_at DESC NULLS LAST,
+            i.created_at DESC;
     """
     work_orders_query = """
         SELECT
-            id,
-            asset_id,
-            inspection_id,
-            title,
-            description,
-            priority,
-            status,
-            estimated_cost::float AS estimated_cost,
-            due_date,
-            (due_date IS NOT NULL AND due_date < CURRENT_DATE AND status IN ('open', 'in_progress')) AS is_overdue,
-            completed_at,
-            created_at,
-            updated_at
-        FROM public.work_orders
-        WHERE asset_id = %s
+            w.id,
+            w.asset_id,
+            w.inspection_id,
+            w.schedule_id,
+            ms.name AS schedule_name,
+            w.title,
+            w.description,
+            w.priority,
+            w.status,
+            w.estimated_cost::float AS estimated_cost,
+            w.due_date,
+            (w.due_date IS NOT NULL AND w.due_date < CURRENT_DATE AND w.status IN ('open', 'in_progress')) AS is_overdue,
+            w.completed_at,
+            w.created_at,
+            w.updated_at
+        FROM public.work_orders AS w
+        LEFT JOIN public.maintenance_schedules AS ms
+            ON ms.id = w.schedule_id
+        WHERE w.asset_id = %s
         ORDER BY
-            CASE status
+            CASE w.status
                 WHEN 'open' THEN 1
                 WHEN 'in_progress' THEN 2
                 WHEN 'completed' THEN 3
                 ELSE 4
             END,
-            due_date ASC NULLS LAST,
-            created_at DESC;
+            w.due_date ASC NULLS LAST,
+            w.created_at DESC;
     """
     with conn.cursor() as cur:
         cur.execute(asset_query, (asset_id,))

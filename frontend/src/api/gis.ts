@@ -3,18 +3,31 @@ import type {
   AssetDetail,
   AssetFeatureCollection,
   AssetFilterParams,
+  AssetListParams,
   AssetStatus,
+  AssetSummary,
   AssetUpdateInput,
   Inspection,
   InspectionCreateInput,
+  InspectionListParams,
+  InspectionResultCode,
+  InspectionResultCodeInput,
+  InspectionUpdateInput,
+  MaintenanceSchedule,
+  MaintenanceScheduleInput,
   MetricsSummary,
+  PaginatedList,
+  ScheduleRunSummary,
   WorkOrder,
   WorkOrderCreateInput,
+  WorkOrderListParams,
   WorkOrderUpdateInput,
 } from "../types/gis";
 import { apiFetchResponse, apiRequest } from "./client";
 
-function buildAssetQueryString(filters: AssetFilterParams = {}): string {
+function buildAssetSearchParams(
+  filters: AssetListParams = {},
+): URLSearchParams {
   const params = new URLSearchParams();
   if (filters.bbox) params.set("bbox", filters.bbox);
   if (filters.type) params.set("type", filters.type);
@@ -27,8 +40,25 @@ function buildAssetQueryString(filters: AssetFilterParams = {}): string {
     params.set("max_condition", String(filters.max_condition));
   }
   if (filters.search?.trim()) params.set("search", filters.search.trim());
-  const qs = params.toString();
+  if (filters.limit !== undefined) params.set("limit", String(filters.limit));
+  if (filters.offset !== undefined) {
+    params.set("offset", String(filters.offset));
+  }
+  return params;
+}
+
+function buildAssetQueryString(filters: AssetListParams = {}): string {
+  const qs = buildAssetSearchParams(filters).toString();
   return qs ? `?${qs}` : "";
+}
+
+export async function fetchAssetsList(
+  params: AssetListParams = {},
+): Promise<PaginatedList<AssetSummary>> {
+  return apiRequest<PaginatedList<AssetSummary>>(
+    `/api/assets${buildAssetQueryString(params)}`,
+    { timeoutMs: 25000 },
+  );
 }
 
 export async function fetchAssetsGeoJson(
@@ -93,6 +123,44 @@ export async function deleteAsset(assetId: string): Promise<void> {
   });
 }
 
+export async function fetchInspections(
+  filters: InspectionListParams = {},
+): Promise<PaginatedList<Inspection>> {
+  const params = new URLSearchParams();
+  if (filters.asset_id) params.set("asset_id", filters.asset_id);
+  if (filters.status) params.set("status", filters.status);
+  if (filters.result_code_id) {
+    params.set("result_code_id", filters.result_code_id);
+  }
+  if (filters.min_score !== undefined) {
+    params.set("min_score", String(filters.min_score));
+  }
+  if (filters.max_score !== undefined) {
+    params.set("max_score", String(filters.max_score));
+  }
+  if (filters.inspector?.trim()) {
+    params.set("inspector", filters.inspector.trim());
+  }
+  if (filters.search?.trim()) params.set("search", filters.search.trim());
+  if (filters.limit !== undefined) params.set("limit", String(filters.limit));
+  if (filters.offset !== undefined) {
+    params.set("offset", String(filters.offset));
+  }
+  const qs = params.toString();
+  return apiRequest<PaginatedList<Inspection>>(
+    `/api/inspections${qs ? `?${qs}` : ""}`,
+    { timeoutMs: 25000 },
+  );
+}
+
+export async function fetchAssetInspections(
+  assetId: string,
+): Promise<Inspection[]> {
+  return apiRequest<Inspection[]>(`/api/assets/${assetId}/inspections`, {
+    timeoutMs: 20000,
+  });
+}
+
 export async function createAssetInspection(
   assetId: string,
   input: InspectionCreateInput,
@@ -104,11 +172,139 @@ export async function createAssetInspection(
   });
 }
 
+export async function updateInspection(
+  inspectionId: string,
+  input: InspectionUpdateInput,
+): Promise<Inspection> {
+  return apiRequest<Inspection>(`/api/inspections/${inspectionId}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+    timeoutMs: 20000,
+  });
+}
+
 export async function deleteInspection(inspectionId: string): Promise<void> {
   return apiRequest<void>(`/api/inspections/${inspectionId}`, {
     method: "DELETE",
     timeoutMs: 20000,
   });
+}
+
+// ---------------------------------------------------------------------------
+// Inspection Result Codes & Recurring Maintenance Schedules
+// ---------------------------------------------------------------------------
+
+export async function fetchResultCodes(
+  includeInactive = false,
+): Promise<InspectionResultCode[]> {
+  return apiRequest<InspectionResultCode[]>(
+    `/api/inspection-result-codes?include_inactive=${includeInactive}`,
+    { timeoutMs: 20000 },
+  );
+}
+
+export async function createResultCode(
+  input: InspectionResultCodeInput,
+): Promise<InspectionResultCode> {
+  return apiRequest<InspectionResultCode>("/api/inspection-result-codes", {
+    method: "POST",
+    body: JSON.stringify(input),
+    timeoutMs: 20000,
+  });
+}
+
+export async function updateResultCode(
+  id: string,
+  input: Partial<InspectionResultCodeInput>,
+): Promise<InspectionResultCode> {
+  return apiRequest<InspectionResultCode>(
+    `/api/inspection-result-codes/${id}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+      timeoutMs: 20000,
+    },
+  );
+}
+
+export async function deleteResultCode(id: string): Promise<void> {
+  return apiRequest<void>(`/api/inspection-result-codes/${id}`, {
+    method: "DELETE",
+    timeoutMs: 20000,
+  });
+}
+
+export async function fetchSchedules(
+  includeInactive = false,
+): Promise<MaintenanceSchedule[]> {
+  return apiRequest<MaintenanceSchedule[]>(
+    `/api/schedules?include_inactive=${includeInactive}`,
+    { timeoutMs: 20000 },
+  );
+}
+
+export async function createSchedule(
+  input: MaintenanceScheduleInput,
+): Promise<MaintenanceSchedule> {
+  return apiRequest<MaintenanceSchedule>("/api/schedules", {
+    method: "POST",
+    body: JSON.stringify(input),
+    timeoutMs: 20000,
+  });
+}
+
+export async function updateSchedule(
+  id: string,
+  input: Partial<MaintenanceScheduleInput>,
+): Promise<MaintenanceSchedule> {
+  return apiRequest<MaintenanceSchedule>(`/api/schedules/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+    timeoutMs: 20000,
+  });
+}
+
+export async function deleteSchedule(id: string): Promise<void> {
+  return apiRequest<void>(`/api/schedules/${id}`, {
+    method: "DELETE",
+    timeoutMs: 20000,
+  });
+}
+
+export async function runDueSchedules(): Promise<ScheduleRunSummary> {
+  return apiRequest<ScheduleRunSummary>("/api/schedules/run-due", {
+    method: "POST",
+    timeoutMs: 30000,
+  });
+}
+
+export async function runScheduleNow(id: string): Promise<ScheduleRunSummary> {
+  return apiRequest<ScheduleRunSummary>(`/api/schedules/${id}/run`, {
+    method: "POST",
+    timeoutMs: 30000,
+  });
+}
+
+export async function fetchWorkOrders(
+  filters: WorkOrderListParams = {},
+): Promise<PaginatedList<WorkOrder>> {
+  const params = new URLSearchParams();
+  if (filters.status) params.set("status", filters.status);
+  if (filters.priority) params.set("priority", filters.priority);
+  if (filters.asset_id) params.set("asset_id", filters.asset_id);
+  if (filters.overdue !== undefined) {
+    params.set("overdue", String(filters.overdue));
+  }
+  if (filters.search?.trim()) params.set("search", filters.search.trim());
+  if (filters.limit !== undefined) params.set("limit", String(filters.limit));
+  if (filters.offset !== undefined) {
+    params.set("offset", String(filters.offset));
+  }
+  const qs = params.toString();
+  return apiRequest<PaginatedList<WorkOrder>>(
+    `/api/work-orders${qs ? `?${qs}` : ""}`,
+    { timeoutMs: 25000 },
+  );
 }
 
 export async function createWorkOrder(

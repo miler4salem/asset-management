@@ -11,7 +11,9 @@ from app.routers import (
     auth,
     inspections,
     metrics,
+    result_codes,
     roles,
+    schedules,
     users,
     work_orders,
 )
@@ -40,6 +42,8 @@ app.include_router(asset_types.router)
 app.include_router(assets.router)
 app.include_router(inspections.router)
 app.include_router(work_orders.router)
+app.include_router(result_codes.router)
+app.include_router(schedules.router)
 app.include_router(roles.router)
 app.include_router(users.router)
 app.include_router(metrics.router)

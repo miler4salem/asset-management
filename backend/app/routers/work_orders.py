@@ -27,6 +27,8 @@ _WORK_ORDER_SELECT = """
         at.code AS asset_type_code,
         at.label AS asset_type_label,
         w.inspection_id,
+        w.schedule_id,
+        ms.name AS schedule_name,
         w.title,
         w.description,
         w.priority,
@@ -42,6 +44,8 @@ _WORK_ORDER_SELECT = """
         ON a.id = w.asset_id
     JOIN gis.asset_types AS at
         ON at.id = a.asset_type_id
+    LEFT JOIN public.maintenance_schedules AS ms
+        ON ms.id = w.schedule_id
 """
 
 
@@ -94,6 +98,9 @@ def list_work_orders(
     ),
     asset_id: UUID | None = Query(None, description="Filter by asset UUID"),
     overdue: bool | None = Query(None, description="Filter to overdue open/in_progress work orders"),
+    search: str | None = Query(
+        None, description="Search by title, description, asset tag, or asset name"
+    ),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     _current_user: CurrentUser = Depends(get_current_user),
@@ -124,11 +131,20 @@ def list_work_orders(
             "NOT (w.due_date IS NOT NULL AND w.due_date < CURRENT_DATE AND w.status IN ('open', 'in_progress'))"
         )
 
+    if search and search.strip():
+        pattern = f"%{search.strip()}%"
+        clauses.append(
+            "(w.title ILIKE %s OR COALESCE(w.description, '') ILIKE %s OR a.asset_tag ILIKE %s OR a.name ILIKE %s)"
+        )
+        params.extend([pattern, pattern, pattern, pattern])
+
     where_sql = " AND ".join(clauses) if clauses else "TRUE"
 
     count_query = f"""
         SELECT COUNT(*)::int AS total
         FROM public.work_orders AS w
+        JOIN gis.assets AS a
+            ON a.id = w.asset_id
         WHERE {where_sql};
     """
     list_query = (

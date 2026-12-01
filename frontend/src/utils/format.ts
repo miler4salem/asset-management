@@ -1,3 +1,10 @@
+import type {
+  AssetStatus,
+  InspectionStatus,
+  WorkOrderPriority,
+  WorkOrderStatus,
+} from "../types/gis";
+
 export function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")
@@ -21,4 +28,94 @@ export function slugifyKey(text: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "");
+}
+
+export const ASSET_STATUS_BADGE: Record<
+  AssetStatus,
+  { label: string; className: string }
+> = {
+  active: {
+    label: "Active",
+    className: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  },
+  needs_repair: {
+    label: "Needs Repair",
+    className: "border-amber-200 bg-amber-50 text-amber-800",
+  },
+  out_of_service: {
+    label: "Out of Service",
+    className: "border-rose-200 bg-rose-50 text-rose-700",
+  },
+  retired: {
+    label: "Retired",
+    className: "border-slate-200 bg-slate-100 text-slate-600",
+  },
+};
+
+export const WO_PRIORITY_BADGE: Record<WorkOrderPriority, string> = {
+  low: "bg-slate-100 text-slate-700",
+  medium: "bg-sky-50 text-sky-700",
+  high: "bg-amber-50 text-amber-800",
+  critical: "bg-rose-50 text-rose-700",
+};
+
+export const WO_STATUS_BADGE: Record<
+  WorkOrderStatus,
+  { label: string; className: string }
+> = {
+  open: {
+    label: "Open",
+    className: "border-amber-200 bg-amber-50 text-amber-800",
+  },
+  in_progress: {
+    label: "In Progress",
+    className: "border-sky-200 bg-sky-50 text-sky-800",
+  },
+  completed: {
+    label: "Completed",
+    className: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  },
+  cancelled: {
+    label: "Cancelled",
+    className: "border-slate-200 bg-slate-100 text-slate-600",
+  },
+};
+
+export const INSPECTION_STATUS_BADGE: Record<
+  InspectionStatus,
+  { label: string; className: string }
+> = {
+  scheduled: {
+    label: "Scheduled",
+    className: "border-sky-200 bg-sky-50 text-sky-800",
+  },
+  completed: {
+    label: "Completed",
+    className: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  },
+  cancelled: {
+    label: "Cancelled",
+    className: "border-slate-200 bg-slate-100 text-slate-600",
+  },
+};
+
+export function conditionBadgeClass(score: number | null): string {
+  if (score === null) return "border-slate-200 bg-slate-100 text-slate-600";
+  if (score >= 4) return "border-emerald-200 bg-emerald-50 text-emerald-700";
+  if (score === 3) return "border-amber-200 bg-amber-50 text-amber-800";
+  return "border-rose-200 bg-rose-50 text-rose-700";
+}
+
+export function formatDateTime(iso: string): string {
+  try {
+    return new Date(iso).toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  } catch {
+    return iso;
+  }
 }

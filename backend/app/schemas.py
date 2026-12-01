@@ -18,6 +18,8 @@ HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 GeometryTypeLiteral = Literal["Point", "LineString", "Polygon"]
 AssetStatusLiteral = Literal["active", "needs_repair", "out_of_service", "retired"]
 FieldTypeLiteral = Literal["text", "number", "boolean", "date"]
+InspectionStatusLiteral = Literal["scheduled", "completed", "cancelled"]
+ScheduleTaskTypeLiteral = Literal["inspection", "work_order"]
 WorkOrderStatusLiteral = Literal["open", "in_progress", "completed", "cancelled"]
 WorkOrderPriorityLiteral = Literal["low", "medium", "high", "critical"]
 
@@ -339,20 +341,54 @@ class AssetListOut(BaseModel):
     offset: int
 
 
+class AutoCreatedInspectionOut(BaseModel):
+    id: UUID
+    asset_id: UUID
+    due_date: date | None = None
+    notes: str | None = None
+    triggered_by_inspection_id: UUID | None = None
+
+
 class AssetInspectionCreate(BaseModel):
-    condition_score: int = Field(..., ge=1, le=5)
+    status: InspectionStatusLiteral = "completed"
+    condition_score: int | None = Field(None, ge=1, le=5)
     inspector_name: str | None = Field(None, max_length=120)
     notes: str | None = Field(None, max_length=2000)
+    due_date: date | None = None
     inspected_at: datetime | None = None
+    result_code_id: UUID | None = None
 
     @field_validator("inspector_name", "notes")
     @classmethod
     def clean_optional_text(cls, value: str | None) -> str | None:
         return _clean_optional_text(value)
 
+    @model_validator(mode="after")
+    def validate_completed_score(self) -> "AssetInspectionCreate":
+        if self.status == "completed" and self.condition_score is None:
+            raise ValueError(
+                "condition_score (1-5) is required when logging a completed inspection"
+            )
+        return self
+
 
 class InspectionCreate(AssetInspectionCreate):
     asset_id: UUID
+
+
+class InspectionUpdate(BaseModel):
+    status: InspectionStatusLiteral | None = None
+    condition_score: int | None = Field(None, ge=1, le=5)
+    inspector_name: str | None = Field(None, max_length=120)
+    notes: str | None = Field(None, max_length=2000)
+    due_date: date | None = None
+    inspected_at: datetime | None = None
+    result_code_id: UUID | None = None
+
+    @field_validator("inspector_name", "notes")
+    @classmethod
+    def clean_optional_update_text(cls, value: str | None) -> str | None:
+        return _clean_optional_text(value)
 
 
 class InspectionOut(BaseModel):
@@ -361,9 +397,20 @@ class InspectionOut(BaseModel):
     asset_tag: str | None = None
     asset_name: str | None = None
     inspector_name: str
-    condition_score: int
+    status: InspectionStatusLiteral = "completed"
+    condition_score: int | None = None
     notes: str | None = None
-    inspected_at: datetime
+    due_date: date | None = None
+    is_overdue: bool = False
+    inspected_at: datetime | None = None
+    result_code_id: UUID | None = None
+    result_code: str | None = None
+    result_code_label: str | None = None
+    result_code_color: str | None = None
+    schedule_id: UUID | None = None
+    schedule_name: str | None = None
+    triggered_by_inspection_id: UUID | None = None
+    auto_created_inspection: AutoCreatedInspectionOut | None = None
     created_at: datetime
 
 
@@ -424,6 +471,8 @@ class WorkOrderOut(BaseModel):
     asset_type_code: str | None = None
     asset_type_label: str | None = None
     inspection_id: UUID | None = None
+    schedule_id: UUID | None = None
+    schedule_name: str | None = None
     title: str
     description: str | None = None
     priority: str
@@ -690,3 +739,167 @@ class MetricsSummaryOut(BaseModel):
     by_condition: dict[str, int]
     by_asset_type: list[AssetTypeMetricOut]
     work_orders: WorkOrderMetricsOut
+
+
+# ---------------------------------------------------------------------------
+# Inspection Result Codes & Recurring Maintenance Schedules
+# ---------------------------------------------------------------------------
+
+
+class InspectionResultCodeOut(BaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None = None
+    color: str
+    auto_create_inspection: bool
+    followup_interval_days: int | None = None
+    followup_notes: str | None = None
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class InspectionResultCodeCreate(BaseModel):
+    code: str = Field(..., max_length=64)
+    label: str = Field(..., max_length=120)
+    description: str | None = Field(None, max_length=500)
+    color: str = "#64748b"
+    auto_create_inspection: bool = False
+    followup_interval_days: int | None = Field(None, ge=1, le=3650)
+    followup_notes: str | None = Field(None, max_length=500)
+    is_active: bool = True
+
+    @field_validator("code")
+    @classmethod
+    def normalize_rc_code(cls, value: str) -> str:
+        return _normalize_code(value)
+
+    @field_validator("label")
+    @classmethod
+    def normalize_rc_label(cls, value: str) -> str:
+        return _normalize_non_empty(value, "label")
+
+    @field_validator("color")
+    @classmethod
+    def validate_rc_color(cls, value: str) -> str:
+        return _validate_hex_color(value)
+
+    @field_validator("description", "followup_notes")
+    @classmethod
+    def clean_rc_text(cls, value: str | None) -> str | None:
+        return _clean_optional_text(value)
+
+    @model_validator(mode="after")
+    def validate_followup_interval(self) -> "InspectionResultCodeCreate":
+        if self.auto_create_inspection and self.followup_interval_days is None:
+            raise ValueError(
+                "followup_interval_days (1-3650) is required when auto_create_inspection is enabled"
+            )
+        return self
+
+
+class InspectionResultCodeUpdate(BaseModel):
+    code: str | None = Field(None, max_length=64)
+    label: str | None = Field(None, max_length=120)
+    description: str | None = Field(None, max_length=500)
+    color: str | None = None
+    auto_create_inspection: bool | None = None
+    followup_interval_days: int | None = Field(None, ge=1, le=3650)
+    followup_notes: str | None = Field(None, max_length=500)
+    is_active: bool | None = None
+
+    @field_validator("code")
+    @classmethod
+    def normalize_optional_rc_code(cls, value: str | None) -> str | None:
+        return None if value is None else _normalize_code(value)
+
+    @field_validator("label")
+    @classmethod
+    def normalize_optional_rc_label(cls, value: str | None) -> str | None:
+        return None if value is None else _normalize_non_empty(value, "label")
+
+    @field_validator("color")
+    @classmethod
+    def validate_optional_rc_color(cls, value: str | None) -> str | None:
+        return None if value is None else _validate_hex_color(value)
+
+    @field_validator("description", "followup_notes")
+    @classmethod
+    def clean_optional_rc_text(cls, value: str | None) -> str | None:
+        return _clean_optional_text(value)
+
+
+class MaintenanceScheduleOut(BaseModel):
+    id: UUID
+    name: str
+    asset_type_id: UUID
+    asset_type_code: str
+    asset_type_label: str
+    asset_type_color: str
+    eligible_asset_count: int = 0
+    task_type: ScheduleTaskTypeLiteral
+    interval_days: int
+    next_run_date: date
+    last_run_at: datetime | None = None
+    default_title: str | None = None
+    default_priority: WorkOrderPriorityLiteral = "medium"
+    default_inspector_name: str | None = None
+    default_notes: str | None = None
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class MaintenanceScheduleCreate(BaseModel):
+    name: str = Field(..., max_length=140)
+    asset_type_id: UUID
+    task_type: ScheduleTaskTypeLiteral
+    interval_days: int = Field(..., ge=1, le=3650)
+    next_run_date: date | None = None
+    default_title: str | None = Field(None, max_length=200)
+    default_priority: WorkOrderPriorityLiteral = "medium"
+    default_inspector_name: str | None = Field(None, max_length=120)
+    default_notes: str | None = Field(None, max_length=2000)
+    is_active: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def normalize_sched_name(cls, value: str) -> str:
+        return _normalize_non_empty(value, "name")
+
+    @field_validator("default_title", "default_inspector_name", "default_notes")
+    @classmethod
+    def clean_sched_text(cls, value: str | None) -> str | None:
+        return _clean_optional_text(value)
+
+
+class MaintenanceScheduleUpdate(BaseModel):
+    name: str | None = Field(None, max_length=140)
+    asset_type_id: UUID | None = None
+    task_type: ScheduleTaskTypeLiteral | None = None
+    interval_days: int | None = Field(None, ge=1, le=3650)
+    next_run_date: date | None = None
+    default_title: str | None = Field(None, max_length=200)
+    default_priority: WorkOrderPriorityLiteral | None = None
+    default_inspector_name: str | None = Field(None, max_length=120)
+    default_notes: str | None = Field(None, max_length=2000)
+    is_active: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def normalize_optional_sched_name(cls, value: str | None) -> str | None:
+        return None if value is None else _normalize_non_empty(value, "name")
+
+    @field_validator("default_title", "default_inspector_name", "default_notes")
+    @classmethod
+    def clean_optional_sched_text(cls, value: str | None) -> str | None:
+        return _clean_optional_text(value)
+
+
+class ScheduleRunSummaryOut(BaseModel):
+    schedules_processed: int = 0
+    inspections_created: int = 0
+    work_orders_created: int = 0
+    skipped_existing: int = 0
+    limit_reached: bool = False

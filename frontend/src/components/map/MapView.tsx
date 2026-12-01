@@ -45,7 +45,9 @@ import type {
   AssetGeoJsonFeature,
   AssetStatus,
   AssetUpdateInput,
+  MapNavigationTarget,
   MetricsSummary,
+  OfficeSection,
 } from "../../types/gis";
 import { escapeHtml } from "../../utils/format";
 import { AssetDetailDrawer } from "./AssetDetailDrawer";
@@ -56,6 +58,13 @@ maplibregl.setWorkerUrl(maplibreWorkerUrl);
 interface MapViewProps {
   assetTypes: AssetType[];
   currentUser: AuthUser;
+  focusTarget?: MapNavigationTarget | null;
+  onOpenInOffice: (target: {
+    section: OfficeSection;
+    assetId: string;
+    assetLabel: string;
+    action?: "log-inspection" | "create-work-order";
+  }) => void;
   onNotify: (kind: "success" | "error", text: string) => void;
   onRefreshAssetTypes: () => Promise<void>;
 }
@@ -136,6 +145,8 @@ function createCircleFeatureCollection(
 export function MapView({
   assetTypes,
   currentUser,
+  focusTarget = null,
+  onOpenInOffice,
   onNotify,
   onRefreshAssetTypes,
 }: MapViewProps) {
@@ -293,7 +304,7 @@ export function MapView({
   }, [loadMetrics]);
 
   const openAssetById = useCallback(
-    async (assetId: string) => {
+    async (assetId: string, options?: { flyTo?: boolean }) => {
       const reqId = ++detailReqIdRef.current;
       setSelectedAssetId(assetId);
       setLoadingDetail(true);
@@ -301,6 +312,13 @@ export function MapView({
         const detail = await fetchAssetDetail(assetId);
         if (reqId !== detailReqIdRef.current) return;
         setSelectedAsset(detail);
+        if (options?.flyTo && mapRef.current) {
+          mapRef.current.flyTo({
+            center: [detail.longitude, detail.latitude],
+            zoom: Math.max(mapRef.current.getZoom(), 16),
+            duration: 650,
+          });
+        }
       } catch (error) {
         if (reqId !== detailReqIdRef.current) return;
         onNotify(
@@ -622,6 +640,12 @@ export function MapView({
     };
   }, [openAssetById, runNearbyLookup, syncCustomSourcesAndLayers]);
 
+  // Focus & fly to asset when navigated from Office View
+  useEffect(() => {
+    if (!focusTarget) return;
+    void openAssetById(focusTarget.assetId, { flyTo: true });
+  }, [focusTarget, openAssetById]);
+
   // Update map cursor based on interaction mode
   useEffect(() => {
     const map = mapRef.current;
@@ -809,10 +833,6 @@ export function MapView({
         error instanceof Error ? error.message : "Failed to delete asset.",
       );
     }
-  };
-
-  const handleRefreshAssetAfterChildMutation = async (assetId: string) => {
-    await Promise.all([openAssetById(assetId), loadGeoJson(), loadMetrics()]);
   };
 
   const handleExport = async (format: "geojson" | "csv") => {
@@ -1403,8 +1423,7 @@ export function MapView({
               setFormModalOpen(true);
             }}
             onDeleteAsset={handleDeleteAsset}
-            onRefreshAsset={handleRefreshAssetAfterChildMutation}
-            onNotify={onNotify}
+            onOpenInOffice={onOpenInOffice}
           />
         )}
       </div>
