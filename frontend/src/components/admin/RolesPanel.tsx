@@ -7,6 +7,7 @@ import {
   type RoleInput,
   type User,
 } from "../../types/admin";
+import { slugifyCode } from "../../utils/format";
 
 interface RolesPanelProps {
   roles: Role[];
@@ -16,14 +17,6 @@ interface RolesPanelProps {
   onCreateRole: (input: RoleInput) => Promise<void>;
   onUpdateRole: (id: string, input: RoleInput) => Promise<void>;
   onDeleteRole: (id: string) => Promise<void>;
-}
-
-function slugifyRoleCode(text: string): string {
-  return text
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "");
 }
 
 export function RolesPanel({
@@ -103,7 +96,7 @@ export function RolesPanel({
     setError(null);
 
     const trimmedName = name.trim();
-    const normalizedCode = slugifyRoleCode(code);
+    const normalizedCode = slugifyCode(code);
 
     if (!trimmedName) {
       setError("Role name is required.");
@@ -341,7 +334,7 @@ export function RolesPanel({
                       const val = e.target.value;
                       setName(val);
                       if (!editingRole && !codeManuallyEdited) {
-                        setCode(slugifyRoleCode(val));
+                        setCode(slugifyCode(val));
                       }
                     }}
                     placeholder="e.g. Crew Lead"

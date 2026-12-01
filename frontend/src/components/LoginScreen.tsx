@@ -1,16 +1,15 @@
 import { useState, type FormEvent } from "react";
 import {
-  Activity,
   Eye,
   EyeOff,
   KeyRound,
   Lock,
   MapPin,
-  RefreshCw,
   ShieldCheck,
 } from "lucide-react";
 import { loginWithPassword } from "../api/auth";
 import type { ApiHealthState, LoginResponse } from "../types/admin";
+import { ApiHealthPill } from "./ApiHealthPill";
 
 interface DemoAccount {
   name: string;
@@ -66,24 +65,6 @@ export function LoginScreen({
   const demoLoginEnabled = import.meta.env.VITE_ENABLE_DEMO_LOGIN === "true";
   const demoPassword = import.meta.env.VITE_DEMO_PASSWORD ?? "";
 
-  const statusStyles = {
-    checking: {
-      dot: "bg-amber-400 animate-pulse",
-      badge: "border-amber-200 bg-amber-50 text-amber-800",
-      label: "Waking API...",
-    },
-    online: {
-      dot: "bg-emerald-500",
-      badge: "border-emerald-200 bg-emerald-50 text-emerald-800",
-      label: "API Online",
-    },
-    offline: {
-      dot: "bg-rose-500",
-      badge: "border-rose-200 bg-rose-50 text-rose-800",
-      label: "API Offline",
-    },
-  }[health.status];
-
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     setError(null);
@@ -132,24 +113,7 @@ export function LoginScreen({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onRetryHealth}
-            title={
-              health.error
-                ? `${health.error} — Click to retry /health`
-                : "Click to re-check Render /health"
-            }
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition hover:opacity-90 ${statusStyles.badge}`}
-          >
-            <span className={`h-2 w-2 rounded-full ${statusStyles.dot}`} />
-            <span>{statusStyles.label}</span>
-            {health.status === "checking" ? (
-              <Activity className="h-3 w-3" />
-            ) : (
-              <RefreshCw className="h-3 w-3 opacity-75" />
-            )}
-          </button>
+          <ApiHealthPill health={health} onRetry={onRetryHealth} compact />
         </div>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">

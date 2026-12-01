@@ -1,12 +1,11 @@
 import {
-  Activity,
   LogOut,
   Map as MapIcon,
   MapPin,
-  RefreshCw,
   Settings2,
 } from "lucide-react";
 import type { ApiHealthState, AuthUser } from "../types/admin";
+import { ApiHealthPill } from "./ApiHealthPill";
 
 export type TopView = "admin" | "map";
 
@@ -27,24 +26,6 @@ export function AppHeader({
   currentUser,
   onSignOut,
 }: AppHeaderProps) {
-  const statusStyles = {
-    checking: {
-      dot: "bg-amber-400 animate-pulse",
-      badge: "border-amber-200 bg-amber-50 text-amber-800",
-      label: "Waking API...",
-    },
-    online: {
-      dot: "bg-emerald-500",
-      badge: "border-emerald-200 bg-emerald-50 text-emerald-800",
-      label: "API Online",
-    },
-    offline: {
-      dot: "bg-rose-500",
-      badge: "border-rose-200 bg-rose-50 text-rose-800",
-      label: "API Offline (Sandbox)",
-    },
-  }[health.status];
-
   const primaryRoleLabel =
     currentUser.roles.length > 0
       ? currentUser.roles.map((r) => r.name).join(", ")
@@ -98,24 +79,7 @@ export function AppHeader({
         </nav>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onRetryHealth}
-            title={
-              health.error
-                ? `${health.error} — Click to retry /health`
-                : "Click to re-check Render /health"
-            }
-            className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition hover:opacity-90 ${statusStyles.badge}`}
-          >
-            <span className={`h-2 w-2 rounded-full ${statusStyles.dot}`} />
-            <span>{statusStyles.label}</span>
-            {health.status === "checking" ? (
-              <Activity className="h-3.5 w-3.5" />
-            ) : (
-              <RefreshCw className="h-3.5 w-3.5 opacity-75" />
-            )}
-          </button>
+          <ApiHealthPill health={health} onRetry={onRetryHealth} />
 
           <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 py-1 pr-1.5 pl-3">
             <div className="text-right leading-tight">

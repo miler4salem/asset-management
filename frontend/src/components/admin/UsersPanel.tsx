@@ -16,7 +16,6 @@ interface UsersPanelProps {
   roles: Role[];
   loading: boolean;
   currentUserId: string;
-  canManageUsers?: boolean;
   onCreateUser: (input: UserInput) => Promise<void>;
   onUpdateUser: (id: string, input: UserInput) => Promise<void>;
   onAssignRoles: (userId: string, roleIds: string[]) => Promise<void>;
@@ -29,7 +28,6 @@ export function UsersPanel({
   roles,
   loading,
   currentUserId,
-  canManageUsers = true,
   onCreateUser,
   onUpdateUser,
   onAssignRoles,
@@ -211,23 +209,17 @@ export function UsersPanel({
             roles.
           </p>
         </div>
-        {canManageUsers ? (
-          <button
-            type="button"
-            onClick={() => {
-              setEditingUser(null);
-              setUserModalOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-slate-800"
-          >
-            <Plus className="h-4 w-4" />
-            New User
-          </button>
-        ) : (
-          <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-600">
-            Read-only
-          </span>
-        )}
+        <button
+          type="button"
+          onClick={() => {
+            setEditingUser(null);
+            setUserModalOpen(true);
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-slate-800"
+        >
+          <Plus className="h-4 w-4" />
+          New User
+        </button>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/60 px-6 py-3">
@@ -321,74 +313,70 @@ export function UsersPanel({
                     </span>
                   </td>
                   <td className="px-6 py-4">
-                    {canManageUsers ? (
-                      <div className="flex items-center justify-end gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openAssignModal(user)}
-                          disabled={isBusy}
-                          title="Assign roles"
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                        >
-                          <ShieldCheck className="h-3.5 w-3.5 text-sky-600" />
-                          Assign Roles
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingUser(user);
-                            setUserModalOpen(true);
-                          }}
-                          disabled={isBusy}
-                          title="Edit user"
-                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleActive(user)}
-                          disabled={isBusy || deactivateBlocked}
-                          title={
-                            deactivateBlocked
-                              ? "Cannot deactivate your own active account"
-                              : user.is_active
-                                ? "Deactivate user"
-                                : "Activate user"
-                          }
-                          className={`rounded-lg p-1.5 ${
-                            isBusy || deactivateBlocked
-                              ? "cursor-not-allowed text-slate-300"
-                              : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                          }`}
-                        >
-                          {user.is_active ? (
-                            <UserX className="h-4 w-4" />
-                          ) : (
-                            <UserCheck className="h-4 w-4" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteUser(user)}
-                          disabled={isBusy || isSelf}
-                          title={
-                            isSelf
-                              ? "Cannot delete your own active account"
-                              : "Delete user"
-                          }
-                          className={`rounded-lg p-1.5 ${
-                            isBusy || isSelf
-                              ? "cursor-not-allowed text-slate-300"
-                              : "text-slate-500 hover:bg-rose-50 hover:text-rose-600"
-                          }`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="text-right text-xs text-slate-400">—</div>
-                    )}
+                    <div className="flex items-center justify-end gap-1">
+                      <button
+                        type="button"
+                        onClick={() => openAssignModal(user)}
+                        disabled={isBusy}
+                        title="Assign roles"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5 text-sky-600" />
+                        Assign Roles
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingUser(user);
+                          setUserModalOpen(true);
+                        }}
+                        disabled={isBusy}
+                        title="Edit user"
+                        className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleActive(user)}
+                        disabled={isBusy || deactivateBlocked}
+                        title={
+                          deactivateBlocked
+                            ? "Cannot deactivate your own active account"
+                            : user.is_active
+                              ? "Deactivate user"
+                              : "Activate user"
+                        }
+                        className={`rounded-lg p-1.5 ${
+                          isBusy || deactivateBlocked
+                            ? "cursor-not-allowed text-slate-300"
+                            : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                        }`}
+                      >
+                        {user.is_active ? (
+                          <UserX className="h-4 w-4" />
+                        ) : (
+                          <UserCheck className="h-4 w-4" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteUser(user)}
+                        disabled={isBusy || isSelf}
+                        title={
+                          isSelf
+                            ? "Cannot delete your own active account"
+                            : "Delete user"
+                        }
+                        className={`rounded-lg p-1.5 ${
+                          isBusy || isSelf
+                            ? "cursor-not-allowed text-slate-300"
+                            : "text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                        }`}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
                   </td>
                 </tr>
                 );

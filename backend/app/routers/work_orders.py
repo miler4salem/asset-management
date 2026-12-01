@@ -11,13 +11,12 @@ from app.schemas import (
     WorkOrderCreate,
     WorkOrderListOut,
     WorkOrderOut,
+    WorkOrderPriorityLiteral,
+    WorkOrderStatusLiteral,
     WorkOrderUpdate,
 )
 
 router = APIRouter(prefix="/api/work-orders", tags=["Work Orders"])
-
-_ALLOWED_WO_STATUSES = ("open", "in_progress", "completed", "cancelled")
-_ALLOWED_WO_PRIORITIES = ("low", "medium", "high", "critical")
 
 _WORK_ORDER_SELECT = """
     SELECT
@@ -87,8 +86,12 @@ def _validate_inspection_for_asset(
 
 @router.get("", response_model=WorkOrderListOut)
 def list_work_orders(
-    status_filter: str | None = Query(None, alias="status", description="open, in_progress, completed, cancelled"),
-    priority: str | None = Query(None, description="low, medium, high, critical"),
+    status_filter: WorkOrderStatusLiteral | None = Query(
+        None, alias="status", description="open, in_progress, completed, cancelled"
+    ),
+    priority: WorkOrderPriorityLiteral | None = Query(
+        None, description="low, medium, high, critical"
+    ),
     asset_id: UUID | None = Query(None, description="Filter by asset UUID"),
     overdue: bool | None = Query(None, description="Filter to overdue open/in_progress work orders"),
     limit: int = Query(50, ge=1, le=500),
@@ -100,25 +103,13 @@ def list_work_orders(
     clauses: list[str] = []
     params: list[Any] = []
 
-    if status_filter and status_filter.strip():
-        normalized_status = status_filter.strip()
-        if normalized_status not in _ALLOWED_WO_STATUSES:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"status must be one of: {', '.join(_ALLOWED_WO_STATUSES)}",
-            )
+    if status_filter is not None:
         clauses.append("w.status = %s")
-        params.append(normalized_status)
+        params.append(status_filter)
 
-    if priority and priority.strip():
-        normalized_priority = priority.strip()
-        if normalized_priority not in _ALLOWED_WO_PRIORITIES:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"priority must be one of: {', '.join(_ALLOWED_WO_PRIORITIES)}",
-            )
+    if priority is not None:
         clauses.append("w.priority = %s")
-        params.append(normalized_priority)
+        params.append(priority)
 
     if asset_id is not None:
         clauses.append("w.asset_id = %s")
@@ -320,16 +311,12 @@ def update_work_order(
     if not assignments:
         return existing
 
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                f"UPDATE public.work_orders SET {', '.join(assignments)} WHERE id = %s;",
-                [*params, work_order_id],
-            )
-        conn.commit()
-    except HTTPException:
-        conn.rollback()
-        raise
+    with conn.cursor() as cur:
+        cur.execute(
+            f"UPDATE public.work_orders SET {', '.join(assignments)} WHERE id = %s;",
+            [*params, work_order_id],
+        )
+    conn.commit()
 
     return _fetch_work_order_by_id(conn, work_order_id)
 

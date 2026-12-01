@@ -124,7 +124,7 @@ def login(
     return LoginResponse(
         access_token=token,
         expires_in=expires_in,
-        user=AuthUserOut.model_validate(auth_user.model_dump()),
+        user=auth_user,
     )
 
 
@@ -133,4 +133,4 @@ def get_me(
     current_user: CurrentUser = Depends(get_current_user),
 ) -> AuthUserOut:
     """Return the authenticated user's profile, roles, and effective permissions."""
-    return AuthUserOut.model_validate(current_user.model_dump())
+    return current_user

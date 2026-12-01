@@ -11,11 +11,10 @@ from uuid import UUID
 import psycopg
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field
 
 from app.config import get_jwt_expire_minutes, get_jwt_secret
 from app.db import get_db
-from app.schemas import UserRoleSummaryOut, booleans_to_permissions
+from app.schemas import AuthUserOut, booleans_to_permissions
 
 PBKDF2_ALGORITHM = "pbkdf2_sha256"
 PBKDF2_ITERATIONS = 200_000
@@ -26,19 +25,7 @@ DUMMY_PASSWORD_HASH = (
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
-
-class CurrentUser(BaseModel):
-    id: UUID
-    email: str
-    full_name: str
-    is_active: bool
-    role_ids: list[UUID] = Field(default_factory=list)
-    roles: list[UserRoleSummaryOut] = Field(default_factory=list)
-    permissions: list[str] = Field(default_factory=list)
-
-    @property
-    def is_admin(self) -> bool:
-        return any(role.code == "ADMIN" for role in self.roles)
+CurrentUser = AuthUserOut
 
 
 def hash_password(password: str) -> str:

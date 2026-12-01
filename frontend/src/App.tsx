@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2, X } from "lucide-react";
+import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import {
   assignUserRoles,
   createAssetType,
@@ -11,7 +10,6 @@ import {
   fetchAssetTypes,
   fetchRoles,
   fetchUsers,
-  resetAdminSandbox,
   updateAssetType,
   updateRole,
   updateUser,
@@ -27,7 +25,7 @@ import {
 } from "./api/client";
 import { AppHeader, type TopView } from "./components/AppHeader";
 import { LoginScreen } from "./components/LoginScreen";
-import { MapView } from "./components/map/MapView";
+import { ToastBanner, type ToastMessage } from "./components/ToastBanner";
 import { AdminLayout, type AdminSection } from "./components/admin/AdminLayout";
 import { AssetTypesPanel } from "./components/admin/AssetTypesPanel";
 import { RolesPanel } from "./components/admin/RolesPanel";
@@ -37,7 +35,6 @@ import type {
   AssetType,
   AssetTypeInput,
   AuthUser,
-  DataSourceMode,
   LoginResponse,
   Role,
   RoleInput,
@@ -45,11 +42,9 @@ import type {
   UserInput,
 } from "./types/admin";
 
-interface ToastMessage {
-  id: number;
-  kind: "success" | "error";
-  text: string;
-}
+const MapView = lazy(() =>
+  import("./components/map/MapView").then((m) => ({ default: m.MapView })),
+);
 
 function hasAnyAdminPermission(user: AuthUser): boolean {
   return (
@@ -74,11 +69,8 @@ export function App() {
   const [openingApiDocs, setOpeningApiDocs] = useState(false);
 
   const [assetTypes, setAssetTypes] = useState<AssetType[]>([]);
-  const [assetTypesMode, setAssetTypesMode] = useState<DataSourceMode>("live");
   const [roles, setRoles] = useState<Role[]>([]);
-  const [rolesMode, setRolesMode] = useState<DataSourceMode>("live");
   const [users, setUsers] = useState<User[]>([]);
-  const [usersMode, setUsersMode] = useState<DataSourceMode>("live");
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
@@ -134,21 +126,14 @@ export function App() {
 
       setLoadingData(true);
       try {
-        const [typesResult, rolesResult, usersResult] = await Promise.all([
+        const [typesItems, rolesItems, usersItems] = await Promise.all([
           fetchAssetTypes(),
-          canReadRoles
-            ? fetchRoles()
-            : Promise.resolve({ items: [] as Role[], mode: "live" as const }),
-          canManageUsers
-            ? fetchUsers()
-            : Promise.resolve({ items: [] as User[], mode: "live" as const }),
+          canReadRoles ? fetchRoles() : Promise.resolve([] as Role[]),
+          canManageUsers ? fetchUsers() : Promise.resolve([] as User[]),
         ]);
-        setAssetTypes(typesResult.items);
-        setAssetTypesMode(typesResult.mode);
-        setRoles(rolesResult.items);
-        setRolesMode(rolesResult.mode);
-        setUsers(usersResult.items);
-        setUsersMode(usersResult.mode);
+        setAssetTypes(typesItems);
+        setRoles(rolesItems);
+        setUsers(usersItems);
       } catch (error) {
         notify(
           "error",
@@ -215,36 +200,27 @@ export function App() {
   };
 
   const handleCreateAssetType = async (input: AssetTypeInput) => {
-    const { item, mode } = await createAssetType(input);
+    const item = await createAssetType(input);
     setAssetTypes((prev) =>
       [...prev, item].sort((a, b) => a.label.localeCompare(b.label)),
     );
-    setAssetTypesMode(mode);
-    notify(
-      "success",
-      `Created asset type "${item.label}"${mode === "sandbox" ? " (local sandbox)" : ""}.`,
-    );
+    notify("success", `Created asset type "${item.label}".`);
   };
 
   const handleUpdateAssetType = async (id: string, input: AssetTypeInput) => {
-    const { item, mode } = await updateAssetType(id, input);
+    const item = await updateAssetType(id, input);
     setAssetTypes((prev) =>
       prev
         .map((existing) => (existing.id === id ? item : existing))
         .sort((a, b) => a.label.localeCompare(b.label)),
     );
-    setAssetTypesMode(mode);
-    notify(
-      "success",
-      `Updated asset type "${item.label}"${mode === "sandbox" ? " (local sandbox)" : ""}.`,
-    );
+    notify("success", `Updated asset type "${item.label}".`);
   };
 
   const handleDeleteAssetType = async (id: string) => {
     try {
-      const { mode } = await deleteAssetType(id);
+      await deleteAssetType(id);
       setAssetTypes((prev) => prev.filter((item) => item.id !== id));
-      setAssetTypesMode(mode);
       notify("success", "Asset type deleted.");
     } catch (error) {
       notify(
@@ -254,16 +230,17 @@ export function App() {
     }
   };
 
+  const handleRefreshAssetTypes = useCallback(async () => {
+    const items = await fetchAssetTypes();
+    setAssetTypes(items);
+  }, []);
+
   const handleCreateUser = async (input: UserInput) => {
-    const { item, mode } = await createUser(input);
+    const item = await createUser(input);
     setUsers((prev) =>
       [...prev, item].sort((a, b) => a.full_name.localeCompare(b.full_name)),
     );
-    setUsersMode(mode);
-    notify(
-      "success",
-      `Created user "${item.full_name}"${mode === "sandbox" ? " (local sandbox)" : ""}.`,
-    );
+    notify("success", `Created user "${item.full_name}".`);
   };
 
   const refreshCurrentUserProfile = useCallback(async () => {
@@ -276,36 +253,27 @@ export function App() {
   }, []);
 
   const handleUpdateUser = async (id: string, input: UserInput) => {
-    const { item, mode } = await updateUser(id, input);
+    const item = await updateUser(id, input);
     setUsers((prev) => prev.map((u) => (u.id === id ? item : u)));
-    setUsersMode(mode);
     if (authUser && id === authUser.id) {
       await refreshCurrentUserProfile();
     }
-    notify(
-      "success",
-      `Updated user "${item.full_name}"${mode === "sandbox" ? " (local sandbox)" : ""}.`,
-    );
+    notify("success", `Updated user "${item.full_name}".`);
   };
 
   const handleAssignRoles = async (userId: string, roleIds: string[]) => {
-    const { item, mode } = await assignUserRoles(userId, roleIds);
+    const item = await assignUserRoles(userId, roleIds);
     setUsers((prev) => prev.map((u) => (u.id === userId ? item : u)));
-    setUsersMode(mode);
     if (authUser && userId === authUser.id) {
       await refreshCurrentUserProfile();
     }
-    notify(
-      "success",
-      `Updated roles for "${item.full_name}"${mode === "sandbox" ? " (local sandbox)" : ""}.`,
-    );
+    notify("success", `Updated roles for "${item.full_name}".`);
   };
 
   const handleDeleteUser = async (id: string) => {
     try {
-      const { mode } = await deleteUser(id);
+      await deleteUser(id);
       setUsers((prev) => prev.filter((u) => u.id !== id));
-      setUsersMode(mode);
       notify("success", "User removed.");
     } catch (error) {
       notify(
@@ -316,33 +284,24 @@ export function App() {
   };
 
   const handleCreateRole = async (input: RoleInput) => {
-    const { item, mode } = await createRole(input);
+    const item = await createRole(input);
     setRoles((prev) => [...prev, item]);
-    setRolesMode(mode);
-    notify(
-      "success",
-      `Created role "${item.name}"${mode === "sandbox" ? " (local sandbox)" : ""}.`,
-    );
+    notify("success", `Created role "${item.name}".`);
   };
 
   const handleUpdateRole = async (id: string, input: RoleInput) => {
-    const { item, mode } = await updateRole(id, input);
+    const item = await updateRole(id, input);
     setRoles((prev) => prev.map((r) => (r.id === id ? item : r)));
-    setRolesMode(mode);
     if (authUser && authUser.role_ids.includes(id)) {
       await refreshCurrentUserProfile();
     }
-    notify(
-      "success",
-      `Updated role "${item.name}"${mode === "sandbox" ? " (local sandbox)" : ""}.`,
-    );
+    notify("success", `Updated role "${item.name}".`);
   };
 
   const handleDeleteRole = async (id: string) => {
     try {
-      const { mode } = await deleteRole(id);
+      await deleteRole(id);
       setRoles((prev) => prev.filter((r) => r.id !== id));
-      setRolesMode(mode);
       notify("success", "Role deleted.");
     } catch (error) {
       notify(
@@ -352,33 +311,10 @@ export function App() {
     }
   };
 
-  const handleResetSandbox = async () => {
+  const handleReloadAdminData = async () => {
     if (!authUser) return;
-    if (
-      !window.confirm(
-        "Clear local browser cache and reload permitted data from the live API?",
-      )
-    ) {
-      return;
-    }
-
-    const canManageUsers = authUser.permissions.includes("users:manage");
-    const canReadRoles =
-      authUser.permissions.includes("roles:manage") || canManageUsers;
-
-    if (canManageUsers && canReadRoles) {
-      const fresh = await resetAdminSandbox();
-      setAssetTypes(fresh.assetTypes);
-      setAssetTypesMode(fresh.assetTypesMode);
-      setRoles(fresh.roles);
-      setRolesMode(fresh.rolesMode);
-      setUsers(fresh.users);
-      setUsersMode(fresh.usersMode);
-    } else {
-      window.localStorage.clear();
-      await loadPermittedData(authUser);
-    }
-    notify("success", "Reloaded admin data from API / reset local cache.");
+    await loadPermittedData(authUser);
+    notify("success", "Reloaded permitted admin data from live API.");
   };
 
   const handleOpenApiDocs = async () => {
@@ -414,23 +350,7 @@ export function App() {
           onRetryHealth={() => void runHealthCheck()}
           onSuccess={(res) => void handleLoginSuccess(res)}
         />
-        {toast && (
-          <div className="fixed right-5 bottom-5 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-lg">
-            {toast.kind === "success" ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-            ) : (
-              <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
-            )}
-            <span className="text-slate-800">{toast.text}</span>
-            <button
-              type="button"
-              onClick={() => setToast(null)}
-              className="ml-1 rounded p-0.5 text-slate-400 hover:text-slate-600"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        )}
+        <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
       </>
     );
   }
@@ -440,12 +360,6 @@ export function App() {
   const canManageUsers = authUser.permissions.includes("users:manage");
   const canManageRoles = authUser.permissions.includes("roles:manage");
   const isSystemAdmin = authUser.roles.some((role) => role.code === "ADMIN");
-
-  const handleRefreshAssetTypes = async () => {
-    const res = await fetchAssetTypes();
-    setAssetTypes(res.items);
-    setAssetTypesMode(res.mode);
-  };
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -459,12 +373,20 @@ export function App() {
       />
 
       {activeView === "map" ? (
-        <MapView
-          assetTypes={assetTypes}
-          currentUser={authUser}
-          onNotify={notify}
-          onRefreshAssetTypes={handleRefreshAssetTypes}
-        />
+        <Suspense
+          fallback={
+            <div className="flex h-[calc(100vh-65px)] items-center justify-center text-sm text-slate-500">
+              Loading interactive Roanoke map...
+            </div>
+          }
+        >
+          <MapView
+            assetTypes={assetTypes}
+            currentUser={authUser}
+            onNotify={notify}
+            onRefreshAssetTypes={handleRefreshAssetTypes}
+          />
+        </Suspense>
       ) : (
         <AdminLayout
           activeSection={activeSection}
@@ -474,11 +396,6 @@ export function App() {
             users: users.length,
             roles: roles.length,
           }}
-          modes={{
-            assetTypes: assetTypesMode,
-            users: usersMode,
-            roles: rolesMode,
-          }}
           permissions={{
             canManageAssetTypes,
             canManageUsers,
@@ -487,7 +404,8 @@ export function App() {
           isSystemAdmin={isSystemAdmin}
           openingApiDocs={openingApiDocs}
           onOpenApiDocs={() => void handleOpenApiDocs()}
-          onResetSandbox={() => void handleResetSandbox()}
+          reloading={loadingData}
+          onReloadData={() => void handleReloadAdminData()}
         >
           {activeSection === "asset-types" && (
             <AssetTypesPanel
@@ -507,7 +425,6 @@ export function App() {
               roles={roles}
               loading={loadingData}
               currentUserId={authUser.id}
-              canManageUsers={canManageUsers}
               onCreateUser={handleCreateUser}
               onUpdateUser={handleUpdateUser}
               onAssignRoles={handleAssignRoles}
@@ -530,23 +447,7 @@ export function App() {
         </AdminLayout>
       )}
 
-      {toast && (
-        <div className="fixed right-5 bottom-5 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-lg">
-          {toast.kind === "success" ? (
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-          ) : (
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
-          )}
-          <span className="text-slate-800">{toast.text}</span>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            className="ml-1 rounded p-0.5 text-slate-400 hover:text-slate-600"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
+      <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
     </div>
   );
 }

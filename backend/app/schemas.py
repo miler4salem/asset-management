@@ -41,6 +41,41 @@ def booleans_to_permissions(row: dict[str, Any]) -> list[str]:
     ]
 
 
+def _normalize_code(value: str) -> str:
+    cleaned = re.sub(r"[^A-Z0-9_]+", "_", value.strip().upper()).strip("_")
+    if not cleaned:
+        raise ValueError("code must contain at least one letter or digit")
+    return cleaned
+
+
+def _normalize_non_empty(value: str, label: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(f"{label} must not be empty")
+    return cleaned
+
+
+def _clean_optional_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _validate_hex_color(value: str) -> str:
+    cleaned = value.strip().lower()
+    if not HEX_COLOR_RE.match(cleaned):
+        raise ValueError("color must be a 6-digit hex string like #0ea5e9")
+    return cleaned
+
+
+def _normalize_email(value: str) -> str:
+    cleaned = value.strip().lower()
+    if "@" not in cleaned or cleaned.startswith("@") or cleaned.endswith("@"):
+        raise ValueError("A valid email address is required")
+    return cleaned
+
+
 def _validate_optional_password(value: str | None) -> str | None:
     if value is None or value.strip() == "":
         return None
@@ -74,10 +109,7 @@ class FieldSchemaItem(BaseModel):
     @field_validator("key", "label")
     @classmethod
     def validate_non_empty(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("Field key and label must not be empty")
-        return cleaned
+        return _normalize_non_empty(value, "Field key and label")
 
 
 def _validate_field_schema(items: list[FieldSchemaItem]) -> list[FieldSchemaItem]:
@@ -125,26 +157,17 @@ class AssetTypeCreate(BaseModel):
     @field_validator("code")
     @classmethod
     def normalize_code(cls, value: str) -> str:
-        cleaned = re.sub(r"[^A-Z0-9_]+", "_", value.strip().upper()).strip("_")
-        if not cleaned:
-            raise ValueError("code must contain at least one letter or digit")
-        return cleaned
+        return _normalize_code(value)
 
     @field_validator("label")
     @classmethod
     def normalize_label(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("label must not be empty")
-        return cleaned
+        return _normalize_non_empty(value, "label")
 
     @field_validator("color")
     @classmethod
     def validate_hex_color(cls, value: str) -> str:
-        cleaned = value.strip().lower()
-        if not HEX_COLOR_RE.match(cleaned):
-            raise ValueError("color must be a 6-digit hex string like #0ea5e9")
-        return cleaned
+        return _validate_hex_color(value)
 
     @field_validator("field_schema")
     @classmethod
@@ -164,32 +187,17 @@ class AssetTypeUpdate(BaseModel):
     @field_validator("code")
     @classmethod
     def normalize_optional_code(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = re.sub(r"[^A-Z0-9_]+", "_", value.strip().upper()).strip("_")
-        if not cleaned:
-            raise ValueError("code must contain at least one letter or digit")
-        return cleaned
+        return None if value is None else _normalize_code(value)
 
     @field_validator("label")
     @classmethod
     def normalize_optional_label(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("label must not be empty")
-        return cleaned
+        return None if value is None else _normalize_non_empty(value, "label")
 
     @field_validator("color")
     @classmethod
     def validate_optional_color(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip().lower()
-        if not HEX_COLOR_RE.match(cleaned):
-            raise ValueError("color must be a 6-digit hex string like #0ea5e9")
-        return cleaned
+        return None if value is None else _validate_hex_color(value)
 
     @field_validator("field_schema")
     @classmethod
@@ -252,10 +260,7 @@ class AssetCreate(BaseModel):
     @field_validator("name")
     @classmethod
     def validate_name(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("name must not be empty")
-        return cleaned
+        return _normalize_non_empty(value, "name")
 
     @field_validator("attributes")
     @classmethod
@@ -288,12 +293,7 @@ class AssetUpdate(BaseModel):
     @field_validator("name")
     @classmethod
     def validate_optional_name(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("name must not be empty")
-        return cleaned
+        return None if value is None else _normalize_non_empty(value, "name")
 
     @field_validator("attributes")
     @classmethod
@@ -348,10 +348,7 @@ class AssetInspectionCreate(BaseModel):
     @field_validator("inspector_name", "notes")
     @classmethod
     def clean_optional_text(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        return cleaned or None
+        return _clean_optional_text(value)
 
 
 class InspectionCreate(AssetInspectionCreate):
@@ -390,18 +387,12 @@ class WorkOrderCreate(BaseModel):
     @field_validator("title")
     @classmethod
     def validate_title(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("title must not be empty")
-        return cleaned
+        return _normalize_non_empty(value, "title")
 
     @field_validator("description")
     @classmethod
     def clean_description(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        return cleaned or None
+        return _clean_optional_text(value)
 
 
 class WorkOrderUpdate(BaseModel):
@@ -417,20 +408,12 @@ class WorkOrderUpdate(BaseModel):
     @field_validator("title")
     @classmethod
     def validate_optional_title(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("title must not be empty")
-        return cleaned
+        return None if value is None else _normalize_non_empty(value, "title")
 
     @field_validator("description")
     @classmethod
     def clean_optional_description(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        return cleaned or None
+        return _clean_optional_text(value)
 
 
 class WorkOrderOut(BaseModel):
@@ -530,18 +513,12 @@ class RoleCreate(BaseModel):
     @field_validator("code")
     @classmethod
     def normalize_role_code(cls, value: str) -> str:
-        cleaned = re.sub(r"[^A-Z0-9_]+", "_", value.strip().upper()).strip("_")
-        if not cleaned:
-            raise ValueError("code must contain at least one letter or digit")
-        return cleaned
+        return _normalize_code(value)
 
     @field_validator("name")
     @classmethod
     def normalize_role_name(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("name must not be empty")
-        return cleaned
+        return _normalize_non_empty(value, "name")
 
     @field_validator("permissions")
     @classmethod
@@ -565,22 +542,12 @@ class RoleUpdate(BaseModel):
     @field_validator("code")
     @classmethod
     def normalize_optional_role_code(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = re.sub(r"[^A-Z0-9_]+", "_", value.strip().upper()).strip("_")
-        if not cleaned:
-            raise ValueError("code must contain at least one letter or digit")
-        return cleaned
+        return None if value is None else _normalize_code(value)
 
     @field_validator("name")
     @classmethod
     def normalize_optional_role_name(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("name must not be empty")
-        return cleaned
+        return None if value is None else _normalize_non_empty(value, "name")
 
     @field_validator("permissions")
     @classmethod
@@ -615,18 +582,12 @@ class UserCreate(BaseModel):
     @field_validator("full_name")
     @classmethod
     def validate_full_name(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("full_name must not be empty")
-        return cleaned
+        return _normalize_non_empty(value, "full_name")
 
     @field_validator("email")
     @classmethod
     def normalize_email(cls, value: str) -> str:
-        cleaned = value.strip().lower()
-        if "@" not in cleaned or cleaned.startswith("@") or cleaned.endswith("@"):
-            raise ValueError("A valid email address is required")
-        return cleaned
+        return _normalize_email(value)
 
     @field_validator("password")
     @classmethod
@@ -644,22 +605,12 @@ class UserUpdate(BaseModel):
     @field_validator("full_name")
     @classmethod
     def validate_optional_full_name(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("full_name must not be empty")
-        return cleaned
+        return None if value is None else _normalize_non_empty(value, "full_name")
 
     @field_validator("email")
     @classmethod
     def normalize_optional_email(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip().lower()
-        if "@" not in cleaned or cleaned.startswith("@") or cleaned.endswith("@"):
-            raise ValueError("A valid email address is required")
-        return cleaned
+        return None if value is None else _normalize_email(value)
 
     @field_validator("password")
     @classmethod
@@ -683,10 +634,7 @@ class LoginRequest(BaseModel):
     @field_validator("email")
     @classmethod
     def normalize_login_email(cls, value: str) -> str:
-        cleaned = value.strip().lower()
-        if "@" not in cleaned or cleaned.startswith("@") or cleaned.endswith("@"):
-            raise ValueError("A valid email address is required")
-        return cleaned
+        return _normalize_email(value)
 
 
 class AuthUserOut(BaseModel):
@@ -697,6 +645,10 @@ class AuthUserOut(BaseModel):
     role_ids: list[UUID] = Field(default_factory=list)
     roles: list[UserRoleSummaryOut] = Field(default_factory=list)
     permissions: list[str] = Field(default_factory=list)
+
+    @property
+    def is_admin(self) -> bool:
+        return any(role.code == "ADMIN" for role in self.roles)
 
 
 class LoginResponse(BaseModel):

@@ -155,5 +155,3 @@ export interface ApiHealthState {
   checkedAt?: string;
   error?: string;
 }
-
-export type DataSourceMode = "live" | "sandbox";

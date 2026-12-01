@@ -7,6 +7,7 @@ import type {
   FieldSchemaItem,
   GeometryType,
 } from "../../types/admin";
+import { slugifyCode, slugifyKey } from "../../utils/format";
 
 interface AssetTypeModalProps {
   isOpen: boolean;
@@ -25,22 +26,6 @@ const COLOR_PRESETS = [
   "#14b8a6",
   "#64748b",
 ];
-
-function slugifyCode(text: string): string {
-  return text
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-}
-
-function slugifyKey(text: string): string {
-  return text
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-}
 
 interface EditableFieldRow extends FieldSchemaItem {
   _id: string;

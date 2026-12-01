@@ -21,8 +21,6 @@ import type {
 } from "maplibre-gl";
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import "maplibre-gl/dist/maplibre-gl.css";
-
-maplibregl.setWorkerUrl(maplibreWorkerUrl);
 import {
   createAsset,
   deleteAsset,
@@ -49,8 +47,11 @@ import type {
   AssetUpdateInput,
   MetricsSummary,
 } from "../../types/gis";
+import { escapeHtml } from "../../utils/format";
 import { AssetDetailDrawer } from "./AssetDetailDrawer";
 import { AssetFormModal } from "./AssetFormModal";
+
+maplibregl.setWorkerUrl(maplibreWorkerUrl);
 
 interface MapViewProps {
   assetTypes: AssetType[];
@@ -98,15 +99,6 @@ const CONDITION_LEGEND = [
   { label: "1 · Critical", color: "#ef4444" },
   { label: "Uninspected", color: "#94a3b8" },
 ];
-
-function escapeHtml(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
 
 function createCircleFeatureCollection(
   lon: number,
@@ -193,7 +185,10 @@ export function MapView({
   const [editingAsset, setEditingAsset] = useState<AssetDetail | null>(null);
   const [exporting, setExporting] = useState<"geojson" | "csv" | null>(null);
 
-  // Refs to avoid stale closures in MapLibre event listeners
+  // Refs to avoid stale closures and out-of-order responses
+  const geoJsonReqIdRef = useRef(0);
+  const detailReqIdRef = useRef(0);
+  const nearbyReqIdRef = useRef(0);
   const geoJsonRef = useRef<AssetFeatureCollection>(geoJson);
   geoJsonRef.current = geoJson;
   const colorModeRef = useRef<ColorMode>(colorMode);
@@ -261,17 +256,22 @@ export function MapView({
   ]);
 
   const loadGeoJson = useCallback(async () => {
+    const reqId = ++geoJsonReqIdRef.current;
     setLoadingMapData(true);
     try {
       const collection = await fetchAssetsGeoJson(activeFilters);
+      if (reqId !== geoJsonReqIdRef.current) return;
       setGeoJson(collection);
     } catch (error) {
+      if (reqId !== geoJsonReqIdRef.current) return;
       onNotify(
         "error",
         error instanceof Error ? error.message : "Failed to load map assets.",
       );
     } finally {
-      setLoadingMapData(false);
+      if (reqId === geoJsonReqIdRef.current) {
+        setLoadingMapData(false);
+      }
     }
   }, [activeFilters, onNotify]);
 
@@ -294,12 +294,15 @@ export function MapView({
 
   const openAssetById = useCallback(
     async (assetId: string) => {
+      const reqId = ++detailReqIdRef.current;
       setSelectedAssetId(assetId);
       setLoadingDetail(true);
       try {
         const detail = await fetchAssetDetail(assetId);
+        if (reqId !== detailReqIdRef.current) return;
         setSelectedAsset(detail);
       } catch (error) {
+        if (reqId !== detailReqIdRef.current) return;
         onNotify(
           "error",
           error instanceof Error
@@ -307,7 +310,9 @@ export function MapView({
             : "Could not load asset details.",
         );
       } finally {
-        setLoadingDetail(false);
+        if (reqId === detailReqIdRef.current) {
+          setLoadingDetail(false);
+        }
       }
     },
     [onNotify],
@@ -315,6 +320,7 @@ export function MapView({
 
   const runNearbyLookup = useCallback(
     async (lon: number, lat: number, radiusM: number) => {
+      const reqId = ++nearbyReqIdRef.current;
       setNearbyPoint([lon, lat]);
       setLoadingNearby(true);
       try {
@@ -328,8 +334,10 @@ export function MapView({
               ? (selectedStatusRef.current as AssetStatus)
               : undefined,
         });
+        if (reqId !== nearbyReqIdRef.current) return;
         setNearbyFeatures(result.features);
       } catch (error) {
+        if (reqId !== nearbyReqIdRef.current) return;
         onNotify(
           "error",
           error instanceof Error
@@ -337,7 +345,9 @@ export function MapView({
             : "Nearby spatial query failed.",
         );
       } finally {
-        setLoadingNearby(false);
+        if (reqId === nearbyReqIdRef.current) {
+          setLoadingNearby(false);
+        }
       }
     },
     [onNotify],
@@ -627,6 +637,11 @@ export function MapView({
 
   // Switch basemap theme only after initial mount
   const basemapMountedRef = useRef(false);
+  useEffect(() => {
+    return () => {
+      basemapMountedRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     if (!basemapMountedRef.current) {
       basemapMountedRef.current = true;
@@ -1033,13 +1048,15 @@ export function MapView({
                   >
                     {bboxFilter ? "Update View BBox" : "Filter to View"}
                   </button>
-                  <button
-                    type="button"
-                    onClick={handleClearFilters}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
-                  >
-                    Clear
-                  </button>
+                  {bboxFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setBboxFilter(null)}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                    >
+                      Clear
+                    </button>
+                  )}
                 </div>
                 {bboxFilter && (
                   <div className="text-[11px] text-sky-700">
@@ -1181,6 +1198,15 @@ export function MapView({
                   </div>
                 </div>
               )}
+
+              <button
+                type="button"
+                onClick={handleClearFilters}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset All Filters
+              </button>
             </div>
           </aside>
         )}

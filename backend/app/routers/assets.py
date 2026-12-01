@@ -7,7 +7,6 @@ from uuid import UUID
 
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from fastapi.responses import StreamingResponse
 from psycopg.types.json import Jsonb
 
 from app.auth import CurrentUser, get_current_user, require_permission
@@ -17,6 +16,7 @@ from app.schemas import (
     AssetCreate,
     AssetDetailOut,
     AssetListOut,
+    AssetStatusLiteral,
     AssetSummaryOut,
     AssetTypeOut,
     AssetUpdate,
@@ -26,25 +26,21 @@ from app.schemas import (
 
 router = APIRouter(prefix="/api/assets", tags=["Assets"])
 
-_ALLOWED_ASSET_STATUSES = ("active", "needs_repair", "out_of_service", "retired")
-
 _ASSET_COUNTS_JOIN = """
     FROM gis.assets AS a
     JOIN gis.asset_types AS at
         ON at.id = a.asset_type_id
-    LEFT JOIN (
-        SELECT asset_id, COUNT(*)::int AS inspection_count
-        FROM public.inspections
-        GROUP BY asset_id
-    ) AS ic
-        ON ic.asset_id = a.id
-    LEFT JOIN (
-        SELECT asset_id, COUNT(*)::int AS open_work_order_count
-        FROM public.work_orders
-        WHERE status IN ('open', 'in_progress')
-        GROUP BY asset_id
-    ) AS woc
-        ON woc.asset_id = a.id
+    LEFT JOIN LATERAL (
+        SELECT COUNT(*)::int AS inspection_count
+        FROM public.inspections AS i
+        WHERE i.asset_id = a.id
+    ) AS ic ON true
+    LEFT JOIN LATERAL (
+        SELECT COUNT(*)::int AS open_work_order_count
+        FROM public.work_orders AS wo
+        WHERE wo.asset_id = a.id
+          AND wo.status IN ('open', 'in_progress')
+    ) AS woc ON true
 """
 
 
@@ -77,7 +73,7 @@ def _build_asset_filters(
     bbox: str | None = None,
     type_code: str | None = None,
     asset_type_id: UUID | None = None,
-    asset_status: str | None = None,
+    asset_status: AssetStatusLiteral | None = None,
     min_condition: int | None = None,
     max_condition: int | None = None,
     search: str | None = None,
@@ -101,15 +97,9 @@ def _build_asset_filters(
         clauses.append("a.asset_type_id = %s")
         params.append(asset_type_id)
 
-    if asset_status and asset_status.strip():
-        normalized_status = asset_status.strip()
-        if normalized_status not in _ALLOWED_ASSET_STATUSES:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"status must be one of: {', '.join(_ALLOWED_ASSET_STATUSES)}",
-            )
+    if asset_status is not None:
         clauses.append("a.status = %s")
-        params.append(normalized_status)
+        params.append(asset_status)
 
     if min_condition is not None:
         clauses.append("a.condition_score >= %s")
@@ -185,7 +175,12 @@ def _fetch_asset_detail(
             at.field_schema AS type_field_schema,
             at.is_active AS type_is_active,
             at.created_at AS type_created_at,
-            at.updated_at AS type_updated_at
+            at.updated_at AS type_updated_at,
+            (
+                SELECT COUNT(*)::int
+                FROM gis.assets AS ca
+                WHERE ca.asset_type_id = at.id
+            ) AS type_asset_count
         FROM gis.assets AS a
         JOIN gis.asset_types AS at
             ON at.id = a.asset_type_id
@@ -255,6 +250,7 @@ def _fetch_asset_detail(
         color=asset_row["type_color"],
         field_schema=asset_row["type_field_schema"],
         is_active=asset_row["type_is_active"],
+        asset_count=asset_row["type_asset_count"],
         created_at=asset_row["type_created_at"],
         updated_at=asset_row["type_updated_at"],
     )
@@ -328,7 +324,7 @@ def list_assets_geojson(
     bbox: str | None = Query(None, description="Bounding box: minx,miny,maxx,maxy (EPSG:4326)"),
     type: str | None = Query(None, description="Filter by asset type code (e.g. HYDRANT)"),
     asset_type_id: UUID | None = Query(None, description="Filter by asset type UUID"),
-    status_filter: str | None = Query(None, alias="status", description="Filter by asset status"),
+    status_filter: AssetStatusLiteral | None = Query(None, alias="status", description="Filter by asset status"),
     min_condition: int | None = Query(None, ge=1, le=5),
     max_condition: int | None = Query(None, ge=1, le=5),
     search: str | None = Query(None, description="Case-insensitive match on asset_tag or name"),
@@ -382,7 +378,7 @@ def list_nearby_assets(
     lat: float = Query(..., ge=-90.0, le=90.0, description="Reference latitude (EPSG:4326)"),
     radius_m: float = Query(250.0, gt=0.0, le=50000.0, description="Search radius in meters"),
     type: str | None = Query(None, description="Filter by asset type code"),
-    status_filter: str | None = Query(None, alias="status", description="Filter by asset status"),
+    status_filter: AssetStatusLiteral | None = Query(None, alias="status", description="Filter by asset status"),
     limit: int = Query(50, ge=1, le=200),
     _current_user: CurrentUser = Depends(get_current_user),
     conn: psycopg.Connection = Depends(get_db),
@@ -443,7 +439,7 @@ def export_assets(
     bbox: str | None = Query(None, description="Bounding box: minx,miny,maxx,maxy (EPSG:4326)"),
     type: str | None = Query(None, description="Filter by asset type code"),
     asset_type_id: UUID | None = Query(None, description="Filter by asset type UUID"),
-    status_filter: str | None = Query(None, alias="status", description="Filter by asset status"),
+    status_filter: AssetStatusLiteral | None = Query(None, alias="status", description="Filter by asset status"),
     min_condition: int | None = Query(None, ge=1, le=5),
     max_condition: int | None = Query(None, ge=1, le=5),
     search: str | None = Query(None, description="Case-insensitive match on asset_tag or name"),
@@ -460,6 +456,14 @@ def export_assets(
         max_condition=max_condition,
         search=search,
     )
+    geom_select = (
+        "extensions.ST_AsGeoJSON(a.geom)::json AS geometry"
+        if format == "geojson"
+        else (
+            "extensions.ST_X(a.geom)::float AS longitude,\n"
+            "            extensions.ST_Y(a.geom)::float AS latitude"
+        )
+    )
     query = f"""
         SELECT
             a.id,
@@ -473,12 +477,10 @@ def export_assets(
             a.condition_score,
             a.install_date,
             a.attributes,
-            extensions.ST_X(a.geom)::float AS longitude,
-            extensions.ST_Y(a.geom)::float AS latitude,
+            {geom_select},
             COALESCE(ic.inspection_count, 0)::int AS inspection_count,
             COALESCE(woc.open_work_order_count, 0)::int AS open_work_order_count,
-            a.updated_at,
-            extensions.ST_AsGeoJSON(a.geom)::json AS geometry
+            a.updated_at
         {_ASSET_COUNTS_JOIN}
         WHERE {where_sql}
         ORDER BY a.asset_tag ASC;
@@ -537,9 +539,8 @@ def export_assets(
             }
         )
 
-    output.seek(0)
-    return StreamingResponse(
-        iter([output.getvalue()]),
+    return Response(
+        content=output.getvalue(),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="roanoke_assets.csv"'},
     )
@@ -550,7 +551,7 @@ def list_assets(
     bbox: str | None = Query(None, description="Bounding box: minx,miny,maxx,maxy (EPSG:4326)"),
     type: str | None = Query(None, description="Filter by asset type code"),
     asset_type_id: UUID | None = Query(None, description="Filter by asset type UUID"),
-    status_filter: str | None = Query(None, alias="status", description="Filter by asset status"),
+    status_filter: AssetStatusLiteral | None = Query(None, alias="status", description="Filter by asset status"),
     min_condition: int | None = Query(None, ge=1, le=5),
     max_condition: int | None = Query(None, ge=1, le=5),
     search: str | None = Query(None, description="Case-insensitive match on asset_tag or name"),
@@ -712,7 +713,13 @@ def update_asset(
     conn: psycopg.Connection = Depends(get_db),
 ) -> AssetDetailOut:
     """Partially update an asset's metadata, custom attributes, or Point geometry."""
-    existing = _fetch_asset_detail(conn, asset_id)
+    with conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM gis.assets WHERE id = %s;", (asset_id,))
+        if cur.fetchone() is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Asset not found",
+            )
 
     assignments: list[str] = []
     params: list[Any] = []
@@ -772,7 +779,7 @@ def update_asset(
         params.extend([payload.longitude, payload.latitude])
 
     if not assignments:
-        return existing
+        return _fetch_asset_detail(conn, asset_id)
 
     try:
         with conn.cursor() as cur:

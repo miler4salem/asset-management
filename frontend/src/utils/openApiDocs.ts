@@ -2,15 +2,7 @@ import { fetchAdminOpenApiSpec } from "../api/auth";
 import { getAuthToken } from "../api/client";
 import { API_BASE_URL } from "../config/map";
 import type { AuthUser } from "../types/admin";
-
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
+import { escapeHtml } from "./format";
 
 function safeInlineJson(value: unknown): string {
   return JSON.stringify(value)

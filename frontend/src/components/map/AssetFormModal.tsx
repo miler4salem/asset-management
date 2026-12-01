@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { MapPin, X } from "lucide-react";
+import { DEFAULT_VIEWPORT } from "../../config/map";
 import type { AssetType } from "../../types/admin";
 import type {
   AssetCreateInput,
@@ -79,8 +80,16 @@ export function AssetFormModal({
       setAssetTag("");
       setStatus("active");
       setInstallDate("");
-      setLongitude(initialCoords ? initialCoords[0].toFixed(6) : "-79.941400");
-      setLatitude(initialCoords ? initialCoords[1].toFixed(6) : "37.271000");
+      setLongitude(
+        initialCoords
+          ? initialCoords[0].toFixed(6)
+          : DEFAULT_VIEWPORT.longitude.toFixed(6),
+      );
+      setLatitude(
+        initialCoords
+          ? initialCoords[1].toFixed(6)
+          : DEFAULT_VIEWPORT.latitude.toFixed(6),
+      );
       setAttributeValues({});
     }
   }, [isOpen, mode, initialAsset, initialCoords, activeTypes, assetTypes]);
@@ -159,28 +168,20 @@ export function AssetFormModal({
 
     setSubmitting(true);
     try {
+      const payload = {
+        asset_tag: assetTag.trim() || null,
+        asset_type_id: assetTypeId,
+        name: name.trim(),
+        status,
+        install_date: installDate || null,
+        attributes: builtAttributes,
+        longitude: lonNum,
+        latitude: latNum,
+      };
       if (mode === "edit" && initialAsset) {
-        await onUpdate(initialAsset.id, {
-          asset_tag: assetTag.trim() || null,
-          asset_type_id: assetTypeId,
-          name: name.trim(),
-          status,
-          install_date: installDate || null,
-          attributes: builtAttributes,
-          longitude: lonNum,
-          latitude: latNum,
-        });
+        await onUpdate(initialAsset.id, payload);
       } else {
-        await onCreate({
-          asset_tag: assetTag.trim() || null,
-          asset_type_id: assetTypeId,
-          name: name.trim(),
-          status,
-          install_date: installDate || null,
-          attributes: builtAttributes,
-          longitude: lonNum,
-          latitude: latNum,
-        });
+        await onCreate(payload);
       }
       onClose();
     } catch (err) {
@@ -247,9 +248,20 @@ export function AssetFormModal({
               <select
                 value={assetTypeId}
                 onChange={(e) => {
-                  setAssetTypeId(e.target.value);
+                  const nextTypeId = e.target.value;
+                  setAssetTypeId(nextTypeId);
                   if (mode === "create") {
                     setAttributeValues({});
+                  } else {
+                    const nextType = assetTypes.find((t) => t.id === nextTypeId);
+                    const allowedKeys = new Set(
+                      nextType?.field_schema.map((f) => f.key) ?? [],
+                    );
+                    setAttributeValues((prev) =>
+                      Object.fromEntries(
+                        Object.entries(prev).filter(([k]) => allowedKeys.has(k)),
+                      ),
+                    );
                   }
                 }}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"

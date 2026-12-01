@@ -9,7 +9,6 @@ import {
   Shield,
   Users,
 } from "lucide-react";
-import type { DataSourceMode } from "../../types/admin";
 
 export type AdminSection = "asset-types" | "users" | "roles";
 
@@ -21,11 +20,6 @@ interface AdminLayoutProps {
     users: number;
     roles: number;
   };
-  modes: {
-    assetTypes: DataSourceMode;
-    users: DataSourceMode;
-    roles: DataSourceMode;
-  };
   permissions: {
     canManageAssetTypes: boolean;
     canManageUsers: boolean;
@@ -34,7 +28,8 @@ interface AdminLayoutProps {
   isSystemAdmin: boolean;
   openingApiDocs?: boolean;
   onOpenApiDocs?: () => void;
-  onResetSandbox: () => void;
+  reloading?: boolean;
+  onReloadData: () => void;
   children: ReactNode;
 }
 
@@ -42,12 +37,12 @@ export function AdminLayout({
   activeSection,
   onSelectSection,
   counts,
-  modes,
   permissions,
   isSystemAdmin,
   openingApiDocs = false,
   onOpenApiDocs,
-  onResetSandbox,
+  reloading = false,
+  onReloadData,
   children,
 }: AdminLayoutProps) {
   const canViewRoles = permissions.canManageRoles || permissions.canManageUsers;
@@ -89,11 +84,6 @@ export function AdminLayout({
       readOnly: !permissions.canManageRoles,
     },
   ];
-
-  const allLive =
-    modes.assetTypes === "live" &&
-    modes.users === "live" &&
-    modes.roles === "live";
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
@@ -164,20 +154,22 @@ export function AdminLayout({
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
               <Database className="h-4 w-4 text-slate-500" />
-              Data Persistence Mode
+              Data Source
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-              {allLive
-                ? "Connected live to FastAPI + Neon PostgreSQL for permitted admin resources."
-                : `Asset Types (${modes.assetTypes}), Users (${modes.users}), Roles (${modes.roles}).`}
+              Connected live to FastAPI + Neon PostgreSQL for permitted admin
+              resources.
             </p>
             <button
               type="button"
-              onClick={onResetSandbox}
-              className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
+              onClick={onReloadData}
+              disabled={reloading}
+              className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-60"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Reload from Live API / Reset
+              <RotateCcw
+                className={`h-3.5 w-3.5 ${reloading ? "animate-spin" : ""}`}
+              />
+              {reloading ? "Reloading..." : "Reload from Live API"}
             </button>
           </div>
 

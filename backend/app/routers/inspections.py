@@ -39,60 +39,33 @@ def _create_inspection(
                     detail="Asset not found",
                 )
 
-            if payload.inspected_at is not None:
-                cur.execute(
-                    """
-                    INSERT INTO public.inspections (
-                        asset_id,
-                        inspector_name,
-                        condition_score,
-                        notes,
-                        inspected_at
-                    )
-                    VALUES (%s, %s, %s, %s, %s)
-                    RETURNING
-                        id,
-                        asset_id,
-                        inspector_name,
-                        condition_score,
-                        notes,
-                        inspected_at,
-                        created_at;
-                    """,
-                    (
-                        asset_id,
-                        inspector_name,
-                        payload.condition_score,
-                        payload.notes,
-                        payload.inspected_at,
-                    ),
+            cur.execute(
+                """
+                INSERT INTO public.inspections (
+                    asset_id,
+                    inspector_name,
+                    condition_score,
+                    notes,
+                    inspected_at
                 )
-            else:
-                cur.execute(
-                    """
-                    INSERT INTO public.inspections (
-                        asset_id,
-                        inspector_name,
-                        condition_score,
-                        notes
-                    )
-                    VALUES (%s, %s, %s, %s)
-                    RETURNING
-                        id,
-                        asset_id,
-                        inspector_name,
-                        condition_score,
-                        notes,
-                        inspected_at,
-                        created_at;
-                    """,
-                    (
-                        asset_id,
-                        inspector_name,
-                        payload.condition_score,
-                        payload.notes,
-                    ),
-                )
+                VALUES (%s, %s, %s, %s, COALESCE(%s, now()))
+                RETURNING
+                    id,
+                    asset_id,
+                    inspector_name,
+                    condition_score,
+                    notes,
+                    inspected_at,
+                    created_at;
+                """,
+                (
+                    asset_id,
+                    inspector_name,
+                    payload.condition_score,
+                    payload.notes,
+                    payload.inspected_at,
+                ),
+            )
             inserted = cur.fetchone()
         conn.commit()
     except HTTPException:
