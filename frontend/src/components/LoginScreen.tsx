@@ -5,7 +5,9 @@ import {
   KeyRound,
   Lock,
   MapPin,
+  Moon,
   ShieldCheck,
+  Sun,
 } from "lucide-react";
 import { loginWithPassword } from "../api/auth";
 import type { ApiHealthState, LoginResponse } from "../types/admin";
@@ -15,7 +17,6 @@ interface DemoAccount {
   name: string;
   role: string;
   email: string;
-  badgeClass: string;
 }
 
 const DEMO_ACCOUNTS: DemoAccount[] = [
@@ -23,25 +24,21 @@ const DEMO_ACCOUNTS: DemoAccount[] = [
     name: "Alex Morgan",
     role: "System Administrator",
     email: "alex.morgan@roanoke-gis.demo",
-    badgeClass: "border-slate-300 bg-slate-100 text-slate-800",
   },
   {
     name: "Jordan Lee",
     role: "GIS Supervisor",
     email: "jordan.lee@roanoke-gis.demo",
-    badgeClass: "border-sky-200 bg-sky-50 text-sky-800",
   },
   {
     name: "Taylor Brooks",
     role: "Field Inspector",
     email: "taylor.brooks@roanoke-gis.demo",
-    badgeClass: "border-amber-200 bg-amber-50 text-amber-800",
   },
   {
     name: "Casey Park",
     role: "Read-Only Viewer",
     email: "casey.park@roanoke-gis.demo",
-    badgeClass: "border-emerald-200 bg-emerald-50 text-emerald-800",
   },
 ];
 
@@ -49,12 +46,16 @@ interface LoginScreenProps {
   health: ApiHealthState;
   onRetryHealth: () => void;
   onSuccess: (response: LoginResponse) => void;
+  theme: "dark" | "light";
+  onToggleTheme: () => void;
 }
 
 export function LoginScreen({
   health,
   onRetryHealth,
   onSuccess,
+  theme,
+  onToggleTheme,
 }: LoginScreenProps) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -96,36 +97,52 @@ export function LoginScreen({
   };
 
   return (
-    <div className="flex min-h-screen flex-col justify-center bg-slate-50 px-4 py-10 sm:px-6">
+    <div className="flex min-h-screen flex-col justify-center bg-[var(--ui-canvas)] px-4 py-10 sm:px-6">
       <div className="mx-auto w-full max-w-md space-y-5">
         <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-white shadow-sm">
-              <MapPin className="h-5 w-5" />
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-md bg-[var(--ui-accent)] text-white">
+              <MapPin className="h-4 w-4" />
             </div>
             <div>
-              <h1 className="text-lg font-semibold tracking-tight text-slate-900">
-                Roanoke GIS Asset Manager
+              <h1 className="text-base font-semibold tracking-tight text-[var(--ui-ink)]">
+                Roanoke GIS
               </h1>
-              <p className="text-xs text-slate-500">
-                Municipal PostGIS &amp; Operations Console
+              <p className="text-xs text-[var(--ui-ink-muted)]">
+                Asset &amp; Permitting Console
               </p>
             </div>
           </div>
 
-          <ApiHealthPill health={health} onRetry={onRetryHealth} compact />
+          <div className="flex items-center gap-1.5">
+            <ApiHealthPill health={health} onRetry={onRetryHealth} compact />
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              title={
+                theme === "dark" ? "Switch to light mode" : "Switch to dark mode"
+              }
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[var(--ui-ink-secondary)] hover:bg-[var(--ui-surface-hover)] hover:text-[var(--ui-ink)]"
+            >
+              {theme === "dark" ? (
+                <Sun className="h-4 w-4" />
+              ) : (
+                <Moon className="h-4 w-4" />
+              )}
+            </button>
+          </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div className="ui-card p-6">
           <div className="mb-5 flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
+            <div className="flex h-8 w-8 items-center justify-center rounded-md bg-[var(--ui-surface-sunken)] text-[var(--ui-ink-secondary)]">
               <Lock className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-base font-semibold text-slate-900">
+              <h2 className="text-base font-semibold text-[var(--ui-ink)]">
                 Sign in to continue
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-[var(--ui-ink-muted)]">
                 API endpoints require an authenticated session token.
               </p>
             </div>
@@ -133,7 +150,7 @@ export function LoginScreen({
 
           <form onSubmit={handleSubmit} className="space-y-4">
             {error && (
-              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+              <div className="rounded-md bg-[var(--ui-danger-soft)] px-3 py-2 text-sm text-[var(--ui-danger)]">
                 {error}
               </div>
             )}
@@ -141,7 +158,7 @@ export function LoginScreen({
             <div>
               <label
                 htmlFor="login-email"
-                className="mb-1 block text-xs font-medium text-slate-700"
+                className="mb-1 block text-xs font-medium text-[var(--ui-ink-secondary)]"
               >
                 Email Address
               </label>
@@ -152,7 +169,7 @@ export function LoginScreen({
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="name@roanoke-gis.demo"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                className="w-full rounded-md border px-3 py-2 text-sm"
                 required
               />
             </div>
@@ -160,7 +177,7 @@ export function LoginScreen({
             <div>
               <label
                 htmlFor="login-password"
-                className="mb-1 block text-xs font-medium text-slate-700"
+                className="mb-1 block text-xs font-medium text-[var(--ui-ink-secondary)]"
               >
                 Password
               </label>
@@ -172,14 +189,14 @@ export function LoginScreen({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter your password"
-                  className="w-full rounded-lg border border-slate-300 py-2 pr-10 pl-3 text-sm focus:border-slate-900 focus:outline-none"
+                  className="w-full rounded-md border py-2 pr-10 pl-3 text-sm"
                   required
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
                   aria-label={showPassword ? "Hide password" : "Show password"}
-                  className="absolute top-2 right-2.5 rounded p-0.5 text-slate-400 hover:text-slate-700"
+                  className="absolute top-2 right-2.5 rounded p-0.5 text-[var(--ui-ink-muted)] hover:text-[var(--ui-ink)]"
                 >
                   {showPassword ? (
                     <EyeOff className="h-4 w-4" />
@@ -193,7 +210,7 @@ export function LoginScreen({
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-slate-800 disabled:opacity-60"
+              className="ui-btn-primary w-full px-4 py-2.5 text-sm"
             >
               <KeyRound className="h-4 w-4" />
               {submitting
@@ -202,7 +219,7 @@ export function LoginScreen({
             </button>
 
             {health.status === "checking" && (
-              <p className="text-center text-xs text-slate-500">
+              <p className="text-center text-xs text-[var(--ui-ink-muted)]">
                 Free Render backend spins down after 15 minutes idle and may take
                 30–50s on the first request.
               </p>
@@ -211,33 +228,27 @@ export function LoginScreen({
         </div>
 
         {demoLoginEnabled && (
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="ui-card p-5">
             <div className="mb-3 flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-sky-600" />
-              <h3 className="text-xs font-semibold tracking-wide text-slate-700 uppercase">
+              <ShieldCheck className="h-4 w-4 text-[var(--ui-accent-text)]" />
+              <h3 className="text-xs font-semibold tracking-wide text-[var(--ui-ink-secondary)] uppercase">
                 Quick-Fill Demo Accounts
               </h3>
             </div>
-            <p className="mb-3 text-xs text-slate-500">
-              Click any role below to fill credentials, then click Sign In to
-              test server-side RBAC.
-            </p>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {DEMO_ACCOUNTS.map((account) => (
                 <button
                   key={account.email}
                   type="button"
                   onClick={() => handleQuickFill(account)}
-                  className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-left transition hover:border-slate-300 hover:bg-slate-100"
+                  className="rounded-md bg-[var(--ui-surface-alt)] p-2.5 text-left transition hover:bg-[var(--ui-surface-hover)]"
                 >
-                  <div className="text-xs font-semibold text-slate-900">
+                  <div className="text-xs font-semibold text-[var(--ui-ink)]">
                     {account.name}
                   </div>
-                  <span
-                    className={`mt-1 inline-flex rounded border px-1.5 py-0.5 text-[10px] font-medium ${account.badgeClass}`}
-                  >
+                  <div className="mt-0.5 text-[11px] text-[var(--ui-ink-muted)]">
                     {account.role}
-                  </span>
+                  </div>
                 </button>
               ))}
             </div>

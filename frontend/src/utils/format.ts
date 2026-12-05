@@ -37,27 +37,27 @@ export const ASSET_STATUS_BADGE: Record<
 > = {
   active: {
     label: "Active",
-    className: "border-emerald-200 bg-emerald-50 text-emerald-700",
+    className: "ui-badge-success",
   },
   needs_repair: {
     label: "Needs Repair",
-    className: "border-amber-200 bg-amber-50 text-amber-800",
+    className: "ui-badge-danger",
   },
   out_of_service: {
     label: "Out of Service",
-    className: "border-rose-200 bg-rose-50 text-rose-700",
+    className: "ui-badge-danger",
   },
   retired: {
     label: "Retired",
-    className: "border-slate-200 bg-slate-100 text-slate-600",
+    className: "ui-badge-neutral",
   },
 };
 
 export const WO_PRIORITY_BADGE: Record<WorkOrderPriority, string> = {
-  low: "bg-slate-100 text-slate-700",
-  medium: "bg-sky-50 text-sky-700",
-  high: "bg-amber-50 text-amber-800",
-  critical: "bg-rose-50 text-rose-700",
+  low: "ui-badge-neutral",
+  medium: "ui-badge-accent",
+  high: "ui-badge-danger",
+  critical: "ui-badge-danger",
 };
 
 export const WO_STATUS_BADGE: Record<
@@ -66,19 +66,19 @@ export const WO_STATUS_BADGE: Record<
 > = {
   open: {
     label: "Open",
-    className: "border-amber-200 bg-amber-50 text-amber-800",
+    className: "ui-badge-accent",
   },
   in_progress: {
     label: "In Progress",
-    className: "border-sky-200 bg-sky-50 text-sky-800",
+    className: "ui-badge-accent",
   },
   completed: {
     label: "Completed",
-    className: "border-emerald-200 bg-emerald-50 text-emerald-700",
+    className: "ui-badge-success",
   },
   cancelled: {
     label: "Cancelled",
-    className: "border-slate-200 bg-slate-100 text-slate-600",
+    className: "ui-badge-neutral",
   },
 };
 
@@ -88,23 +88,23 @@ export const INSPECTION_STATUS_BADGE: Record<
 > = {
   scheduled: {
     label: "Scheduled",
-    className: "border-sky-200 bg-sky-50 text-sky-800",
+    className: "ui-badge-accent",
   },
   completed: {
     label: "Completed",
-    className: "border-emerald-200 bg-emerald-50 text-emerald-700",
+    className: "ui-badge-success",
   },
   cancelled: {
     label: "Cancelled",
-    className: "border-slate-200 bg-slate-100 text-slate-600",
+    className: "ui-badge-neutral",
   },
 };
 
 export function conditionBadgeClass(score: number | null): string {
-  if (score === null) return "border-slate-200 bg-slate-100 text-slate-600";
-  if (score >= 4) return "border-emerald-200 bg-emerald-50 text-emerald-700";
-  if (score === 3) return "border-amber-200 bg-amber-50 text-amber-800";
-  return "border-rose-200 bg-rose-50 text-rose-700";
+  if (score === null) return "ui-badge-neutral";
+  if (score >= 4) return "ui-badge-success";
+  if (score === 3) return "ui-badge-accent";
+  return "ui-badge-danger";
 }
 
 export function formatDateTime(iso: string): string {
@@ -136,35 +136,35 @@ export const PERMIT_STATUS_BADGE: Record<
 > = {
   draft: {
     label: "Draft",
-    className: "border-slate-200 bg-slate-100 text-slate-700",
+    className: "ui-badge-neutral",
   },
   submitted: {
     label: "Submitted",
-    className: "border-sky-200 bg-sky-50 text-sky-800",
+    className: "ui-badge-accent",
   },
   in_review: {
     label: "In Review",
-    className: "border-amber-200 bg-amber-50 text-amber-800",
+    className: "ui-badge-accent",
   },
   approved: {
     label: "Approved",
-    className: "border-indigo-200 bg-indigo-50 text-indigo-800",
+    className: "ui-badge-success",
   },
   issued: {
     label: "Issued",
-    className: "border-emerald-200 bg-emerald-50 text-emerald-700",
+    className: "ui-badge-success",
   },
   expired: {
     label: "Expired",
-    className: "border-rose-200 bg-rose-50 text-rose-700",
+    className: "ui-badge-danger",
   },
   closed: {
     label: "Closed",
-    className: "border-slate-300 bg-slate-200 text-slate-700",
+    className: "ui-badge-neutral",
   },
   cancelled: {
     label: "Cancelled",
-    className: "border-slate-200 bg-slate-100 text-slate-500",
+    className: "ui-badge-neutral",
   },
 };
 
@@ -174,22 +174,22 @@ export const PERMIT_TASK_STATUS_BADGE: Record<
 > = {
   pending: {
     label: "Pending",
-    className: "border-slate-200 bg-slate-100 text-slate-700",
+    className: "ui-badge-neutral",
   },
   in_progress: {
     label: "In Progress",
-    className: "border-sky-200 bg-sky-50 text-sky-800",
+    className: "ui-badge-accent",
   },
   approved: {
     label: "Approved",
-    className: "border-emerald-200 bg-emerald-50 text-emerald-700",
+    className: "ui-badge-success",
   },
   revisions_required: {
     label: "Revisions Req.",
-    className: "border-rose-200 bg-rose-50 text-rose-700",
+    className: "ui-badge-danger",
   },
   waived: {
     label: "Waived",
-    className: "border-purple-200 bg-purple-50 text-purple-700",
+    className: "ui-badge-neutral",
   },
 };

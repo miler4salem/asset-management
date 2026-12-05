@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { AlertCircle, Loader2, MapPin, Search, X } from "lucide-react";
+import { Loader2, MapPin, Search, X } from "lucide-react";
 import { geocodeAddressMapbox } from "../../api/permitting";
 import { MAPBOX_ACCESS_TOKEN } from "../../config/map";
 import type { MapboxGeocodeCandidate } from "../../types/permitting";
@@ -277,24 +277,21 @@ export function MapboxAddressGeocoder({
       </div>
 
       {!MAPBOX_ACCESS_TOKEN && (
-        <div className="flex items-start gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>
-            Mapbox token not set (<code>VITE_MAPBOX_ACCESS_TOKEN</code>). You
-            can still type an address and enter X/Y coordinates manually.
-          </span>
+        <div className="rounded-md bg-[var(--ui-surface-alt)] px-2.5 py-1.5 text-[11px] text-[var(--ui-ink-secondary)]">
+          Mapbox token not set (VITE_MAPBOX_ACCESS_TOKEN). Enter address and
+          X/Y coordinates manually.
         </div>
       )}
 
       {geocodeError && (
-        <div className="text-[11px] text-rose-600">{geocodeError}</div>
+        <div className="text-[11px] text-[var(--ui-danger)]">{geocodeError}</div>
       )}
 
       {hasCoords && (
-        <div className="flex flex-wrap items-center gap-2 rounded-md border border-purple-200 bg-purple-50/70 px-2.5 py-1.5 text-[11px] text-purple-900">
-          <MapPin className="h-3.5 w-3.5 shrink-0 text-purple-600" />
+        <div className="flex flex-wrap items-center gap-2 rounded-md bg-[var(--ui-accent-soft)] px-2.5 py-1.5 text-[11px] text-[var(--ui-accent-text)]">
+          <MapPin className="h-3.5 w-3.5 shrink-0" />
           <span className="font-medium">Geocoded Coordinates:</span>
-          <span className="font-mono">
+          <span className="tabular-nums">
             X (Lon): {value.longitude!.toFixed(6)} · Y (Lat):{" "}
             {value.latitude!.toFixed(6)}
           </span>

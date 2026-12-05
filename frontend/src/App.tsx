@@ -79,6 +79,29 @@ function hasAnyAdminPermission(user: AuthUser): boolean {
 }
 
 export function App() {
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    try {
+      return window.localStorage.getItem("roanoke_gis_theme_v1") === "light"
+        ? "light"
+        : "dark";
+    } catch {
+      return "dark";
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem("roanoke_gis_theme_v1", theme);
+    } catch {
+      // Ignore storage quota restrictions
+    }
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+  }, []);
+
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [checkingSession, setCheckingSession] = useState<boolean>(() =>
     Boolean(getAuthToken()),
@@ -422,8 +445,8 @@ export function App() {
 
   if (checkingSession) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
-        <div className="rounded-xl border border-slate-200 bg-white px-6 py-4 text-sm text-slate-600 shadow-sm">
+      <div className="flex min-h-screen items-center justify-center bg-[var(--ui-canvas)] px-4">
+        <div className="ui-card px-6 py-4 text-sm text-[var(--ui-ink-secondary)]">
           Restoring authenticated session...
         </div>
       </div>
@@ -437,6 +460,8 @@ export function App() {
           health={health}
           onRetryHealth={() => void runHealthCheck()}
           onSuccess={(res) => void handleLoginSuccess(res)}
+          theme={theme}
+          onToggleTheme={toggleTheme}
         />
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
       </>
@@ -453,7 +478,7 @@ export function App() {
   const isSystemAdmin = authUser.roles.some((role) => role.code === "ADMIN");
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen bg-[var(--ui-canvas)] text-[var(--ui-ink)]">
       <AppHeader
         activeView={activeView}
         onChangeView={setActiveView}
@@ -461,12 +486,14 @@ export function App() {
         onRetryHealth={() => void runHealthCheck()}
         currentUser={authUser}
         onSignOut={handleSignOut}
+        theme={theme}
+        onToggleTheme={toggleTheme}
       />
 
       {activeView === "map" ? (
         <Suspense
           fallback={
-            <div className="flex h-[calc(100vh-65px)] items-center justify-center text-sm text-slate-500">
+            <div className="flex h-[calc(100vh-65px)] items-center justify-center text-sm text-[var(--ui-ink-muted)]">
               Loading interactive Roanoke map...
             </div>
           }
@@ -474,6 +501,7 @@ export function App() {
           <MapView
             assetTypes={assetTypes}
             currentUser={authUser}
+            appTheme={theme}
             focusTarget={mapTarget}
             onOpenInOffice={handleOpenInOffice}
             onOpenPermitInPermits={handleOpenPermitInPermits}

@@ -63,6 +63,7 @@ maplibregl.setWorkerUrl(maplibreWorkerUrl);
 interface MapViewProps {
   assetTypes: AssetType[];
   currentUser: AuthUser;
+  appTheme?: "dark" | "light";
   focusTarget?: MapNavigationTarget | null;
   onOpenInOffice: (target: {
     section: OfficeSection;
@@ -151,6 +152,7 @@ function createCircleFeatureCollection(
 export function MapView({
   assetTypes,
   currentUser,
+  appTheme = "dark",
   focusTarget = null,
   onOpenInOffice,
   onOpenPermitInPermits,
@@ -165,7 +167,15 @@ export function MapView({
   const hoverPopupRef = useRef<maplibregl.Popup | null>(null);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [basemapTheme, setBasemapTheme] = useState<BasemapTheme>("street");
+  const [basemapTheme, setBasemapTheme] = useState<BasemapTheme>(
+    appTheme === "light" ? "street" : "dark",
+  );
+  const basemapThemeRef = useRef<BasemapTheme>(basemapTheme);
+  basemapThemeRef.current = basemapTheme;
+
+  useEffect(() => {
+    setBasemapTheme(appTheme === "light" ? "street" : "dark");
+  }, [appTheme]);
   const [colorMode, setColorMode] = useState<ColorMode>("type");
   const [interactionMode, setInteractionMode] =
     useState<InteractionMode>("inspect");
@@ -555,6 +565,7 @@ export function MapView({
     }
 
     if (!map.getLayer("assets-labels")) {
+      const isDarkMap = basemapThemeRef.current === "dark";
       map.addLayer({
         id: "assets-labels",
         type: "symbol",
@@ -568,8 +579,8 @@ export function MapView({
           "text-anchor": "top",
         },
         paint: {
-          "text-color": "#0f172a",
-          "text-halo-color": "#ffffff",
+          "text-color": isDarkMap ? "#f3f4f6" : "#0f172a",
+          "text-halo-color": isDarkMap ? "#1f2329" : "#ffffff",
           "text-halo-width": 1.5,
         },
       });
@@ -624,11 +635,11 @@ export function MapView({
         source: "temp-permit-graphic",
         paint: {
           "circle-radius": 16,
-          "circle-color": "#c084fc",
-          "circle-opacity": 0.28,
+          "circle-color": "#60a5fa",
+          "circle-opacity": 0.25,
           "circle-stroke-width": 1.5,
-          "circle-stroke-color": "#9333ea",
-          "circle-stroke-opacity": 0.75,
+          "circle-stroke-color": "#3b82f6",
+          "circle-stroke-opacity": 0.8,
         },
       });
     }
@@ -639,13 +650,14 @@ export function MapView({
         source: "temp-permit-graphic",
         paint: {
           "circle-radius": 8,
-          "circle-color": "#9333ea",
+          "circle-color": "#3b82f6",
           "circle-stroke-width": 2.5,
           "circle-stroke-color": "#ffffff",
         },
       });
     }
     if (!map.getLayer("temp-permit-label")) {
+      const isDarkMap = basemapThemeRef.current === "dark";
       map.addLayer({
         id: "temp-permit-label",
         type: "symbol",
@@ -658,8 +670,8 @@ export function MapView({
           "text-anchor": "top",
         },
         paint: {
-          "text-color": "#581c87",
-          "text-halo-color": "#ffffff",
+          "text-color": isDarkMap ? "#93c5fd" : "#1d4ed8",
+          "text-halo-color": isDarkMap ? "#1f2329" : "#ffffff",
           "text-halo-width": 1.6,
         },
       });
@@ -673,7 +685,7 @@ export function MapView({
 
     const map = new maplibregl.Map({
       container,
-      style: buildRoanokeBasemapStyle("street"),
+      style: buildRoanokeBasemapStyle(basemapThemeRef.current),
       center: [DEFAULT_VIEWPORT.longitude, DEFAULT_VIEWPORT.latitude],
       zoom: DEFAULT_VIEWPORT.zoom,
       attributionControl: false,
@@ -720,9 +732,9 @@ export function MapView({
       popup
         .setLngLat(coords)
         .setHTML(
-          `<div style="font-family:system-ui,sans-serif;font-size:12px;line-height:1.4;">
-            <div style="font-weight:600;color:#0f172a;">${escapeHtml(String(props.asset_tag ?? ""))} · ${escapeHtml(String(props.name ?? ""))}</div>
-            <div style="color:#475569;margin-top:2px;">${escapeHtml(String(props.asset_type_label ?? ""))} · Cond: ${escapeHtml(cond)}</div>
+          `<div style="font-family:inherit;font-size:12px;line-height:1.4;">
+            <div style="font-weight:600;color:var(--ui-ink);">${escapeHtml(String(props.asset_tag ?? ""))} · ${escapeHtml(String(props.name ?? ""))}</div>
+            <div style="color:var(--ui-ink-secondary);margin-top:2px;">${escapeHtml(String(props.asset_type_label ?? ""))} · Cond: ${escapeHtml(cond)}</div>
           </div>`,
         )
         .addTo(map);
@@ -745,10 +757,10 @@ export function MapView({
       popup
         .setLngLat(coords)
         .setHTML(
-          `<div style="font-family:system-ui,sans-serif;font-size:12px;line-height:1.4;">
-            <div style="font-weight:600;color:#581c87;">Permit ${escapeHtml(String(props.permit_number ?? ""))} (Temp Graphic)</div>
-            <div style="color:#0f172a;margin-top:2px;">${escapeHtml(String(props.title ?? ""))}</div>
-            <div style="color:#475569;margin-top:1px;">${escapeHtml(String(props.permit_subtype_name ?? ""))} · ${escapeHtml(String(props.status ?? ""))}</div>
+          `<div style="font-family:inherit;font-size:12px;line-height:1.4;">
+            <div style="font-weight:600;color:var(--ui-accent-text);">Permit ${escapeHtml(String(props.permit_number ?? ""))} (Temp Graphic)</div>
+            <div style="color:var(--ui-ink);margin-top:2px;">${escapeHtml(String(props.title ?? ""))}</div>
+            <div style="color:var(--ui-ink-secondary);margin-top:1px;">${escapeHtml(String(props.permit_subtype_name ?? ""))} · ${escapeHtml(String(props.status ?? ""))}</div>
           </div>`,
         )
         .addTo(map);
@@ -1104,37 +1116,37 @@ export function MapView({
 
   return (
     <div className="flex flex-col">
-      {/* KPI Summary Strip */}
-      <div className="border-b border-slate-200 bg-white px-4 py-2.5 sm:px-6">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
-          <div className="grid flex-1 grid-cols-2 gap-2 sm:grid-cols-5">
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
-              <div className="text-[11px] font-medium text-slate-500">
+      {/* Flat KPI Summary Bar */}
+      <div className="border-b border-[var(--ui-border)] bg-[var(--ui-surface)] px-4 py-2.5 sm:px-6">
+        <div className="mx-auto max-w-7xl">
+          <div className="grid grid-cols-2 divide-y divide-[var(--ui-border)] sm:grid-cols-5 sm:divide-x sm:divide-y-0">
+            <div className="px-3 py-1 first:pl-0">
+              <div className="text-[11px] font-medium text-[var(--ui-ink-muted)]">
                 Visible / Total Assets
               </div>
-              <div className="text-sm font-semibold text-slate-900">
+              <div className="text-sm font-semibold text-[var(--ui-ink)] tabular-nums">
                 {geoJson.features.length}
-                <span className="text-xs font-normal text-slate-500">
+                <span className="text-xs font-normal text-[var(--ui-ink-muted)]">
                   {" "}
                   / {metrics ? metrics.total_assets : "—"}
                 </span>
               </div>
             </div>
 
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
-              <div className="text-[11px] font-medium text-slate-500">
+            <div className="px-3 py-1">
+              <div className="text-[11px] font-medium text-[var(--ui-ink-muted)]">
                 Needs Attention
               </div>
-              <div className="text-sm font-semibold text-amber-700">
+              <div className="text-sm font-semibold text-[var(--ui-danger)] tabular-nums">
                 {metrics ? metrics.assets_needing_attention : "—"}
               </div>
             </div>
 
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
-              <div className="text-[11px] font-medium text-slate-500">
+            <div className="px-3 py-1">
+              <div className="text-[11px] font-medium text-[var(--ui-ink-muted)]">
                 Avg Condition
               </div>
-              <div className="text-sm font-semibold text-slate-900">
+              <div className="text-sm font-semibold text-[var(--ui-ink)] tabular-nums">
                 {metrics?.average_condition_score !== null &&
                 metrics?.average_condition_score !== undefined
                   ? `${metrics.average_condition_score.toFixed(2)} / 5`
@@ -1142,27 +1154,27 @@ export function MapView({
               </div>
             </div>
 
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
-              <div className="text-[11px] font-medium text-slate-500">
+            <div className="px-3 py-1">
+              <div className="text-[11px] font-medium text-[var(--ui-ink-muted)]">
                 Open Work Orders
               </div>
-              <div className="text-sm font-semibold text-slate-900">
+              <div className="text-sm font-semibold text-[var(--ui-ink)] tabular-nums">
                 {metrics
                   ? metrics.work_orders.open + metrics.work_orders.in_progress
                   : "—"}
                 {metrics && metrics.work_orders.overdue > 0 && (
-                  <span className="ml-1.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                  <span className="ui-badge-danger ml-1.5 rounded px-1.5 py-0.5 text-[10px] font-semibold">
                     {metrics.work_orders.overdue} overdue
                   </span>
                 )}
               </div>
             </div>
 
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
-              <div className="text-[11px] font-medium text-slate-500">
+            <div className="px-3 py-1">
+              <div className="text-[11px] font-medium text-[var(--ui-ink-muted)]">
                 Open Est. Cost
               </div>
-              <div className="text-sm font-semibold text-slate-900">
+              <div className="text-sm font-semibold text-[var(--ui-ink)] tabular-nums">
                 {metrics
                   ? `$${metrics.work_orders.total_open_estimated_cost.toLocaleString()}`
                   : "—"}
@@ -1439,20 +1451,20 @@ export function MapView({
               </div>
 
               {/* Temporary Permits Overlay (No GIS Assets Created) */}
-              <div className="space-y-2 rounded-xl border border-purple-200 bg-purple-50/50 p-3">
+              <div className="ui-panel space-y-2 p-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-purple-950">
-                    <FileText className="h-3.5 w-3.5 text-purple-700" />
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ui-ink)]">
+                    <FileText className="h-3.5 w-3.5 text-[var(--ui-accent-text)]" />
                     Temp Permits Graphic
                   </span>
                   <button
                     type="button"
                     disabled={loadingPermitsOverlay}
                     onClick={() => void handleToggleTempPermitsOverlay()}
-                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                    className={`px-2.5 py-1 text-[11px] ${
                       showTempPermitsOverlay
-                        ? "bg-purple-700 text-white"
-                        : "border border-purple-300 bg-white text-purple-800 hover:bg-purple-100"
+                        ? "ui-btn-primary"
+                        : "ui-btn-secondary"
                     }`}
                   >
                     {loadingPermitsOverlay
@@ -1462,9 +1474,9 @@ export function MapView({
                         : "Show Permits"}
                   </button>
                 </div>
-                <p className="text-[11px] text-purple-900/80">
-                  Draws geocoded permits as a transient purple graphic layer
-                  without creating GIS assets.
+                <p className="text-[11px] text-[var(--ui-ink-muted)]">
+                  Draws geocoded permits as a transient overlay without creating
+                  GIS assets.
                 </p>
               </div>
 
@@ -1552,6 +1564,17 @@ export function MapView({
             </div>
 
             <div className="pointer-events-auto inline-flex rounded-lg border border-slate-200 bg-white/95 p-0.5 shadow-sm backdrop-blur">
+              <button
+                type="button"
+                onClick={() => setBasemapTheme("dark")}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                  basemapTheme === "dark"
+                    ? "bg-slate-900 text-white"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Dark
+              </button>
               <button
                 type="button"
                 onClick={() => setBasemapTheme("street")}
@@ -1677,20 +1700,20 @@ export function MapView({
                     </div>
                   ))}
             </div>
-            <div className="mt-2 border-t border-slate-100 pt-1.5 text-[10px] text-slate-500">
-              Amber halo = repair needed · Purple pin = temp permit graphic
+            <div className="mt-2 border-t border-[var(--ui-border)] pt-1.5 text-[10px] text-[var(--ui-ink-muted)]">
+              Halo = attention needed · Blue pin = temp permit graphic
             </div>
           </div>
 
           {/* Floating Temporary Permit Graphic Card */}
           {activeTempPermitGraphic && (
-            <div className="pointer-events-auto absolute right-3 bottom-12 z-20 w-80 rounded-xl border border-purple-300 bg-white/95 p-4 shadow-lg backdrop-blur">
+            <div className="pointer-events-auto absolute right-3 bottom-12 z-20 w-80 rounded-xl border border-[var(--ui-border-strong)] bg-[var(--ui-surface)] p-4 shadow-xl">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-semibold text-purple-800 uppercase">
+                  <span className="ui-badge-accent inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase">
                     Temp Permit Graphic · No Asset
                   </span>
-                  <div className="mt-1 font-mono text-sm font-bold text-slate-900">
+                  <div className="mt-1 text-sm font-bold text-[var(--ui-ink)] tabular-nums">
                     {activeTempPermitGraphic.permit_number}
                   </div>
                 </div>
@@ -1698,24 +1721,24 @@ export function MapView({
                   type="button"
                   onClick={() => setActiveTempPermitGraphic(null)}
                   title="Clear temporary permit graphic"
-                  className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  className="rounded p-1 text-[var(--ui-ink-muted)] hover:bg-[var(--ui-surface-hover)] hover:text-[var(--ui-ink)]"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <div className="mt-1 text-xs font-semibold text-slate-900">
+              <div className="mt-1 text-xs font-semibold text-[var(--ui-ink)]">
                 {activeTempPermitGraphic.title}
               </div>
-              <div className="mt-0.5 text-[11px] text-slate-600">
+              <div className="mt-0.5 text-[11px] text-[var(--ui-ink-secondary)]">
                 {activeTempPermitGraphic.permit_subtype_name} ·{" "}
                 {activeTempPermitGraphic.status.replaceAll("_", " ")}
               </div>
               {activeTempPermitGraphic.site_address && (
-                <div className="mt-1 text-[11px] text-slate-700">
+                <div className="mt-1 text-[11px] text-[var(--ui-ink-secondary)]">
                   {activeTempPermitGraphic.site_address}
                 </div>
               )}
-              <div className="mt-2 rounded bg-purple-50 px-2 py-1 font-mono text-[11px] text-purple-900">
+              <div className="ui-badge-accent mt-2 rounded px-2 py-1 text-[11px] tabular-nums">
                 X: {activeTempPermitGraphic.longitude.toFixed(6)} · Y:{" "}
                 {activeTempPermitGraphic.latitude.toFixed(6)}
               </div>
@@ -1726,7 +1749,7 @@ export function MapView({
                     onClick={() =>
                       onOpenPermitInPermits(activeTempPermitGraphic.id)
                     }
-                    className="flex-1 rounded-lg bg-purple-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-purple-800"
+                    className="ui-btn-primary flex-1 px-3 py-1.5 text-xs"
                   >
                     Open in Permits
                   </button>
@@ -1734,7 +1757,7 @@ export function MapView({
                 <button
                   type="button"
                   onClick={() => setActiveTempPermitGraphic(null)}
-                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="ui-btn-secondary px-3 py-1.5 text-xs"
                 >
                   Clear
                 </button>

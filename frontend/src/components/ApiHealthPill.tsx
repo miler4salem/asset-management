@@ -1,4 +1,4 @@
-import { Activity, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import type { ApiHealthState } from "../types/admin";
 
 interface ApiHealthPillProps {
@@ -7,20 +7,17 @@ interface ApiHealthPillProps {
   compact?: boolean;
 }
 
-const STATUS_STYLES = {
+const STATUS_META = {
   checking: {
-    dot: "bg-amber-400 animate-pulse",
-    badge: "border-amber-200 bg-amber-50 text-amber-800",
+    dot: "bg-[var(--ui-accent)] animate-pulse",
     label: "Waking API...",
   },
   online: {
-    dot: "bg-emerald-500",
-    badge: "border-emerald-200 bg-emerald-50 text-emerald-800",
+    dot: "bg-[var(--ui-success)]",
     label: "API Online",
   },
   offline: {
-    dot: "bg-rose-500",
-    badge: "border-rose-200 bg-rose-50 text-rose-800",
+    dot: "bg-[var(--ui-danger)]",
     label: "API Offline",
   },
 } as const;
@@ -30,8 +27,7 @@ export function ApiHealthPill({
   onRetry,
   compact = false,
 }: ApiHealthPillProps) {
-  const styles = STATUS_STYLES[health.status];
-  const iconClass = compact ? "h-3 w-3" : "h-3.5 w-3.5";
+  const meta = STATUS_META[health.status];
 
   return (
     <button
@@ -42,17 +38,17 @@ export function ApiHealthPill({
           ? `${health.error} — Click to retry /health`
           : "Click to re-check Render /health"
       }
-      className={`inline-flex items-center rounded-full border text-xs font-medium transition hover:opacity-90 ${
-        compact ? "gap-1.5 px-2.5 py-1" : "gap-2 px-3 py-1.5"
-      } ${styles.badge}`}
+      className={`inline-flex items-center gap-1.5 rounded-md text-xs font-medium text-[var(--ui-ink-secondary)] transition hover:bg-[var(--ui-surface-hover)] hover:text-[var(--ui-ink)] ${
+        compact ? "px-2 py-1" : "px-2.5 py-1.5"
+      }`}
     >
-      <span className={`h-2 w-2 rounded-full ${styles.dot}`} />
-      <span>{styles.label}</span>
-      {health.status === "checking" ? (
-        <Activity className={iconClass} />
-      ) : (
-        <RefreshCw className={`${iconClass} opacity-75`} />
-      )}
+      <span className={`h-2 w-2 rounded-full ${meta.dot}`} />
+      <span>{meta.label}</span>
+      <RefreshCw
+        className={`h-3 w-3 opacity-60 ${
+          health.status === "checking" ? "animate-spin" : ""
+        }`}
+      />
     </button>
   );
 }

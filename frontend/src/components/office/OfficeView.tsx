@@ -210,33 +210,33 @@ export function OfficeView({
 
   return (
     <div>
-      {/* KPI Summary Strip */}
-      <div className="border-b border-slate-200 bg-white px-4 py-2.5 sm:px-6">
+      {/* Flat KPI Summary Bar */}
+      <div className="border-b border-[var(--ui-border)] bg-[var(--ui-surface)] px-4 py-2.5 sm:px-6">
         <div className="mx-auto max-w-7xl">
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
-              <div className="text-[11px] font-medium text-slate-500">
+          <div className="grid grid-cols-2 divide-y divide-[var(--ui-border)] sm:grid-cols-5 sm:divide-x sm:divide-y-0">
+            <div className="px-3 py-1 first:pl-0">
+              <div className="text-[11px] font-medium text-[var(--ui-ink-muted)]">
                 Total Assets
               </div>
-              <div className="text-sm font-semibold text-slate-900">
+              <div className="text-sm font-semibold text-[var(--ui-ink)] tabular-nums">
                 {metrics ? metrics.total_assets : "—"}
               </div>
             </div>
 
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
-              <div className="text-[11px] font-medium text-slate-500">
+            <div className="px-3 py-1">
+              <div className="text-[11px] font-medium text-[var(--ui-ink-muted)]">
                 Needs Attention
               </div>
-              <div className="text-sm font-semibold text-amber-700">
+              <div className="text-sm font-semibold text-[var(--ui-danger)] tabular-nums">
                 {metrics ? metrics.assets_needing_attention : "—"}
               </div>
             </div>
 
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
-              <div className="text-[11px] font-medium text-slate-500">
+            <div className="px-3 py-1">
+              <div className="text-[11px] font-medium text-[var(--ui-ink-muted)]">
                 Avg Condition
               </div>
-              <div className="text-sm font-semibold text-slate-900">
+              <div className="text-sm font-semibold text-[var(--ui-ink)] tabular-nums">
                 {metrics?.average_condition_score !== null &&
                 metrics?.average_condition_score !== undefined
                   ? `${metrics.average_condition_score.toFixed(2)} / 5`
@@ -244,11 +244,11 @@ export function OfficeView({
               </div>
             </div>
 
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
-              <div className="text-[11px] font-medium text-slate-500">
+            <div className="px-3 py-1">
+              <div className="text-[11px] font-medium text-[var(--ui-ink-muted)]">
                 Active Work Orders
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 text-sm font-semibold text-slate-900">
+              <div className="flex flex-wrap items-center gap-1.5 text-sm font-semibold text-[var(--ui-ink)] tabular-nums">
                 <span>{activeWorkOrdersCount ?? "—"}</span>
                 {metrics && metrics.work_orders.overdue > 0 && (
                   <button
@@ -258,7 +258,7 @@ export function OfficeView({
                       setOverdueQuickFilterNonce((n) => n + 1);
                     }}
                     title="Filter work orders to overdue items"
-                    className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-200"
+                    className="ui-badge-danger rounded px-1.5 py-0.5 text-[10px] font-semibold"
                   >
                     {metrics.work_orders.overdue} overdue
                   </button>
@@ -266,11 +266,11 @@ export function OfficeView({
               </div>
             </div>
 
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
-              <div className="text-[11px] font-medium text-slate-500">
+            <div className="px-3 py-1">
+              <div className="text-[11px] font-medium text-[var(--ui-ink-muted)]">
                 Open Est. Cost
               </div>
-              <div className="text-sm font-semibold text-slate-900">
+              <div className="text-sm font-semibold text-[var(--ui-ink)] tabular-nums">
                 {metrics
                   ? `$${metrics.work_orders.total_open_estimated_cost.toLocaleString()}`
                   : "—"}
@@ -282,104 +282,102 @@ export function OfficeView({
 
       {/* Main Office Console Layout */}
       <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
-        <div className="grid gap-6 lg:grid-cols-[260px_1fr]">
-          <aside className="space-y-4">
-            <div className="rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
-              <div className="px-3 py-2 text-xs font-semibold tracking-wider text-slate-400 uppercase">
-                Office Operations
-              </div>
-              <nav aria-label="Office sections" className="space-y-1">
-                {navItems.map((item) => {
-                  const Icon = item.icon;
-                  const isActive = activeSection === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setActiveSection(item.id)}
-                      className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left transition ${
-                        isActive
-                          ? "bg-slate-900 text-white shadow-sm"
-                          : "text-slate-700 hover:bg-slate-100"
-                      }`}
-                    >
-                      <div className="flex items-center gap-3">
-                        <Icon
-                          className={`h-4 w-4 shrink-0 ${
-                            isActive ? "text-sky-300" : "text-slate-500"
-                          }`}
-                        />
-                        <div>
-                          <div className="text-sm font-medium">
-                            {item.label}
-                          </div>
-                          <div
-                            className={`text-xs ${
-                              isActive ? "text-slate-300" : "text-slate-500"
+        <div className="grid gap-6 lg:grid-cols-[256px_1fr]">
+          <aside>
+            <div className="ui-card overflow-hidden">
+              <div className="p-2">
+                <div className="px-3 py-2 text-[11px] font-semibold tracking-wider text-[var(--ui-ink-muted)] uppercase">
+                  Office Operations
+                </div>
+                <nav aria-label="Office sections" className="space-y-0.5">
+                  {navItems.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = activeSection === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setActiveSection(item.id)}
+                        className={`flex w-full items-center justify-between rounded-md px-3 py-2 text-left transition ${
+                          isActive
+                            ? "bg-[var(--ui-accent)] text-white"
+                            : "text-[var(--ui-ink-secondary)] hover:bg-[var(--ui-surface-hover)] hover:text-[var(--ui-ink)]"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <Icon
+                            className={`h-4 w-4 shrink-0 ${
+                              isActive
+                                ? "text-white"
+                                : "text-[var(--ui-ink-muted)]"
                             }`}
-                          >
-                            {item.description}
+                          />
+                          <div>
+                            <div className="text-sm font-medium">
+                              {item.label}
+                            </div>
+                            <div
+                              className={`text-xs ${
+                                isActive
+                                  ? "text-white/80"
+                                  : "text-[var(--ui-ink-muted)]"
+                              }`}
+                            >
+                              {item.description}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                      {item.badge !== null && item.badge !== undefined && (
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
-                            isActive
-                              ? "bg-white/15 text-white"
-                              : "bg-slate-100 text-slate-700"
-                          }`}
-                        >
-                          {item.badge}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </nav>
-            </div>
-
-            <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="text-xs font-semibold text-slate-800">
-                Spatial &amp; Schedule Sync
+                        {item.badge !== null && item.badge !== undefined && (
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${
+                              isActive
+                                ? "bg-white/20 text-white"
+                                : "bg-[var(--ui-surface-sunken)] text-[var(--ui-ink-secondary)]"
+                            }`}
+                          >
+                            {item.badge}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </nav>
               </div>
-              <p className="text-xs leading-relaxed text-slate-600">
-                Use any row&apos;s <strong>Map</strong> button to fly directly to
-                that asset on the Roanoke map, or evaluate due recurring
-                schedules.
-              </p>
-              <button
-                type="button"
-                onClick={onSwitchToMap}
-                className="mt-1 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800"
-              >
-                <MapIcon className="h-3.5 w-3.5" />
-                Open Map View
-              </button>
-              {canRunSchedules && (
+
+              <div className="space-y-2 border-t border-[var(--ui-border)] p-3">
                 <button
                   type="button"
-                  disabled={runningSchedules}
-                  onClick={() => void handleRunDueNow()}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
+                  onClick={onSwitchToMap}
+                  className="ui-btn-primary w-full px-3 py-1.5 text-xs"
                 >
-                  <CalendarClock className="h-3.5 w-3.5 text-sky-600" />
-                  {runningSchedules
-                    ? "Running Schedules..."
-                    : "Run Due Schedules"}
+                  <MapIcon className="h-3.5 w-3.5" />
+                  Open Map View
                 </button>
-              )}
-              <button
-                type="button"
-                disabled={refreshing}
-                onClick={() => void handleManualRefresh()}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-60"
-              >
-                <RotateCcw
-                  className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
-                />
-                {refreshing ? "Refreshing..." : "Refresh Office Data"}
-              </button>
+                {canRunSchedules && (
+                  <button
+                    type="button"
+                    disabled={runningSchedules}
+                    onClick={() => void handleRunDueNow()}
+                    className="ui-btn-secondary w-full px-3 py-1.5 text-xs"
+                  >
+                    <CalendarClock className="h-3.5 w-3.5 text-[var(--ui-accent-text)]" />
+                    {runningSchedules
+                      ? "Running Schedules..."
+                      : "Run Due Schedules"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={refreshing}
+                  onClick={() => void handleManualRefresh()}
+                  className="ui-btn-secondary w-full px-3 py-1.5 text-xs"
+                >
+                  <RotateCcw
+                    className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
+                  />
+                  {refreshing ? "Refreshing..." : "Refresh Office Data"}
+                </button>
+              </div>
             </div>
           </aside>
 

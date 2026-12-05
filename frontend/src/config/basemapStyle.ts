@@ -1,7 +1,7 @@
 import type { StyleSpecification } from "maplibre-gl";
 import { OSM_US_TILEJSON_URL } from "./map";
 
-export type BasemapTheme = "street" | "light";
+export type BasemapTheme = "dark" | "street" | "light";
 
 const PUBLIC_GLYPHS_URL =
   "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf";
@@ -14,57 +14,84 @@ export const BASEMAP_ATTRIBUTION = [
 ].join(" · ");
 
 export function buildRoanokeBasemapStyle(
-  theme: BasemapTheme = "street",
+  theme: BasemapTheme = "dark",
 ): StyleSpecification {
+  const isDark = theme === "dark";
   const isLight = theme === "light";
 
-  const palette = isLight
+  const palette = isDark
     ? {
-        background: "#f8fafc",
-        park: "#e9f3ec",
-        landuse: "#f1f5f9",
-        water: "#d8e9f5",
-        waterLine: "#c4def0",
-        building: "#e2e8f0",
-        buildingOutline: "#cbd5e1",
-        minorRoad: "#ffffff",
-        minorCasing: "#e2e8f0",
-        majorRoad: "#fefefe",
-        majorCasing: "#cbd5e1",
-        highway: "#fde68a",
-        highwayCasing: "#f59e0b",
-        rail: "#cbd5e1",
-        boundary: "#94a3b8",
-        roadLabel: "#475569",
-        placeLabel: "#334155",
-        waterLabel: "#3b82f6",
-        halo: "#f8fafc",
+        background: "#23272e",
+        park: "#26332d",
+        landuse: "#2a2f37",
+        water: "#1d2c3d",
+        waterLine: "#273d54",
+        building: "#333942",
+        buildingOutline: "#3f4652",
+        minorRoad: "#3d4450",
+        minorCasing: "#2c313a",
+        majorRoad: "#4c5564",
+        majorCasing: "#2c313a",
+        highway: "#5b677a",
+        highwayCasing: "#2c313a",
+        rail: "#4b5563",
+        boundary: "#64748b",
+        roadLabel: "#cbd5e1",
+        placeLabel: "#f1f5f9",
+        waterLabel: "#93c5fd",
+        halo: "#1f2329",
       }
-    : {
-        background: "#f1f4f0",
-        park: "#d8ebd5",
-        landuse: "#e8ece7",
-        water: "#b8dcf2",
-        waterLine: "#9bcceb",
-        building: "#dfe3e8",
-        buildingOutline: "#cbd2d9",
-        minorRoad: "#ffffff",
-        minorCasing: "#d5dce4",
-        majorRoad: "#fef3c7",
-        majorCasing: "#e5c878",
-        highway: "#fdba74",
-        highwayCasing: "#ea580c",
-        rail: "#b8c2cc",
-        boundary: "#94a3b8",
-        roadLabel: "#334155",
-        placeLabel: "#0f172a",
-        waterLabel: "#1d4ed8",
-        halo: "#ffffff",
-      };
+    : isLight
+      ? {
+          background: "#f8fafc",
+          park: "#e9f3ec",
+          landuse: "#f1f5f9",
+          water: "#d8e9f5",
+          waterLine: "#c4def0",
+          building: "#e2e8f0",
+          buildingOutline: "#cbd5e1",
+          minorRoad: "#ffffff",
+          minorCasing: "#e2e8f0",
+          majorRoad: "#fefefe",
+          majorCasing: "#cbd5e1",
+          highway: "#fde68a",
+          highwayCasing: "#f59e0b",
+          rail: "#cbd5e1",
+          boundary: "#94a3b8",
+          roadLabel: "#475569",
+          placeLabel: "#334155",
+          waterLabel: "#3b82f6",
+          halo: "#f8fafc",
+        }
+      : {
+          background: "#f1f4f0",
+          park: "#d8ebd5",
+          landuse: "#e8ece7",
+          water: "#b8dcf2",
+          waterLine: "#9bcceb",
+          building: "#dfe3e8",
+          buildingOutline: "#cbd2d9",
+          minorRoad: "#ffffff",
+          minorCasing: "#d5dce4",
+          majorRoad: "#fef3c7",
+          majorCasing: "#e5c878",
+          highway: "#fdba74",
+          highwayCasing: "#ea580c",
+          rail: "#b8c2cc",
+          boundary: "#94a3b8",
+          roadLabel: "#334155",
+          placeLabel: "#0f172a",
+          waterLabel: "#1d4ed8",
+          halo: "#ffffff",
+        };
 
   return {
     version: 8,
-    name: isLight ? "Roanoke Light Vector" : "Roanoke Street Vector",
+    name: isDark
+      ? "Roanoke Dark Vector"
+      : isLight
+        ? "Roanoke Light Vector"
+        : "Roanoke Street Vector",
     glyphs: PUBLIC_GLYPHS_URL,
     sources: {
       openmaptiles: {
