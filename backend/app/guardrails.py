@@ -12,6 +12,17 @@ MAX_USERS = 50
 MAX_ROLES = 30
 MAX_RESULT_CODES = 50
 MAX_SCHEDULES = 50
+MAX_PERMIT_TYPES = 30
+MAX_PERMIT_SUBTYPES = 50
+MAX_TASK_TEMPLATES = 150
+MAX_FEE_SCHEDULES = 150
+MAX_PEOPLE = 300
+MAX_LICENSES = 300
+MAX_PERSON_LICENSES = 500
+MAX_PERMITS = 500
+MAX_PERMIT_TASKS = 2000
+MAX_PERMIT_FEES = 2000
+MAX_PERMIT_PAYMENTS = 2000
 
 MAX_FIELD_SCHEMA_ITEMS = 25
 MAX_ATTRIBUTES_KEYS = 40
@@ -27,6 +38,17 @@ _ALLOWED_COUNT_QUERIES: dict[str, str] = {
     "roles": "SELECT COUNT(*)::int AS cnt FROM public.roles;",
     "result_codes": "SELECT COUNT(*)::int AS cnt FROM public.inspection_result_codes;",
     "schedules": "SELECT COUNT(*)::int AS cnt FROM public.maintenance_schedules;",
+    "permit_types": "SELECT COUNT(*)::int AS cnt FROM permitting.permit_types;",
+    "permit_subtypes": "SELECT COUNT(*)::int AS cnt FROM permitting.permit_subtypes;",
+    "workflow_task_templates": "SELECT COUNT(*)::int AS cnt FROM permitting.workflow_task_templates;",
+    "fee_schedules": "SELECT COUNT(*)::int AS cnt FROM permitting.fee_schedules;",
+    "people": "SELECT COUNT(*)::int AS cnt FROM permitting.people;",
+    "licenses": "SELECT COUNT(*)::int AS cnt FROM permitting.licenses;",
+    "person_licenses": "SELECT COUNT(*)::int AS cnt FROM permitting.person_licenses;",
+    "permits": "SELECT COUNT(*)::int AS cnt FROM permitting.permits;",
+    "permit_tasks": "SELECT COUNT(*)::int AS cnt FROM permitting.permit_tasks;",
+    "permit_fees": "SELECT COUNT(*)::int AS cnt FROM permitting.permit_fees;",
+    "permit_payments": "SELECT COUNT(*)::int AS cnt FROM permitting.permit_payments;",
 }
 
 

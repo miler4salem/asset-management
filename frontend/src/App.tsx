@@ -28,9 +28,12 @@ import { LoginScreen } from "./components/LoginScreen";
 import { ToastBanner, type ToastMessage } from "./components/ToastBanner";
 import { AdminLayout, type AdminSection } from "./components/admin/AdminLayout";
 import { AssetTypesPanel } from "./components/admin/AssetTypesPanel";
+import { AuditLogPanel } from "./components/admin/AuditLogPanel";
 import { AutomationPanel } from "./components/admin/AutomationPanel";
+import { PermitConfigPanel } from "./components/admin/PermitConfigPanel";
 import { RolesPanel } from "./components/admin/RolesPanel";
 import { UsersPanel } from "./components/admin/UsersPanel";
+import type { PermitNavigationTarget } from "./components/permitting/PermitsView";
 import type {
   ApiHealthState,
   AssetType,
@@ -46,6 +49,7 @@ import type {
   MapNavigationTarget,
   OfficeNavigationTarget,
   OfficeSection,
+  TemporaryPermitGraphic,
 } from "./types/gis";
 
 const MapView = lazy(() =>
@@ -58,9 +62,17 @@ const OfficeView = lazy(() =>
   })),
 );
 
+const PermitsView = lazy(() =>
+  import("./components/permitting/PermitsView").then((m) => ({
+    default: m.PermitsView,
+  })),
+);
+
 function hasAnyAdminPermission(user: AuthUser): boolean {
   return (
     user.permissions.includes("asset_types:manage") ||
+    user.permissions.includes("permits:config") ||
+    user.permissions.includes("audit:view") ||
     user.permissions.includes("users:manage") ||
     user.permissions.includes("roles:manage")
   );
@@ -77,6 +89,8 @@ export function App() {
     useState<AdminSection>("asset-types");
   const [officeTarget, setOfficeTarget] =
     useState<OfficeNavigationTarget | null>(null);
+  const [permitTarget, setPermitTarget] =
+    useState<PermitNavigationTarget | null>(null);
   const [mapTarget, setMapTarget] = useState<MapNavigationTarget | null>(null);
 
   const [health, setHealth] = useState<ApiHealthState>({ status: "checking" });
@@ -106,6 +120,7 @@ export function App() {
     setRoles([]);
     setUsers([]);
     setOfficeTarget(null);
+    setPermitTarget(null);
     setMapTarget(null);
   }, []);
 
@@ -168,10 +183,14 @@ export function App() {
       setAuthUser(user);
       const defaultView: TopView = hasAnyAdminPermission(user)
         ? "admin"
-        : user.permissions.includes("inspections:create") ||
-            user.permissions.includes("work_orders:manage")
-          ? "office"
-          : "map";
+        : user.permissions.includes("permits:manage") ||
+            user.permissions.includes("permits:review") ||
+            user.permissions.includes("permits:payments")
+          ? "permits"
+          : user.permissions.includes("inspections:create") ||
+              user.permissions.includes("work_orders:manage")
+            ? "office"
+            : "map";
       setActiveView(defaultView);
       setActiveSection("asset-types");
       await loadPermittedData(user);
@@ -204,6 +223,25 @@ export function App() {
       nonce: (prev?.nonce ?? 0) + 1,
     }));
     setActiveView("map");
+  }, []);
+
+  const handleLocatePermitOnMap = useCallback(
+    (permitGraphic: TemporaryPermitGraphic) => {
+      setMapTarget((prev) => ({
+        permitGraphic,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+      setActiveView("map");
+    },
+    [],
+  );
+
+  const handleOpenPermitInPermits = useCallback((permitId: string) => {
+    setPermitTarget((prev) => ({
+      permitId,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+    setActiveView("permits");
   }, []);
 
   useEffect(() => {
@@ -407,6 +445,9 @@ export function App() {
 
   const canManageAssetTypes =
     authUser.permissions.includes("asset_types:manage");
+  const canManagePermitConfig =
+    authUser.permissions.includes("permits:config");
+  const canViewAuditLogs = authUser.permissions.includes("audit:view");
   const canManageUsers = authUser.permissions.includes("users:manage");
   const canManageRoles = authUser.permissions.includes("roles:manage");
   const isSystemAdmin = authUser.roles.some((role) => role.code === "ADMIN");
@@ -435,6 +476,7 @@ export function App() {
             currentUser={authUser}
             focusTarget={mapTarget}
             onOpenInOffice={handleOpenInOffice}
+            onOpenPermitInPermits={handleOpenPermitInPermits}
             onNotify={notify}
             onRefreshAssetTypes={handleRefreshAssetTypes}
           />
@@ -457,6 +499,22 @@ export function App() {
             onRefreshAssetTypes={handleRefreshAssetTypes}
           />
         </Suspense>
+      ) : activeView === "permits" ? (
+        <Suspense
+          fallback={
+            <div className="flex h-[calc(100vh-65px)] items-center justify-center text-sm text-slate-500">
+              Loading permitting &amp; licensing workspace...
+            </div>
+          }
+        >
+          <PermitsView
+            currentUser={authUser}
+            navigationTarget={permitTarget}
+            onLocatePermitOnMap={handleLocatePermitOnMap}
+            onLocateAssetOnMap={handleLocateOnMap}
+            onNotify={notify}
+          />
+        </Suspense>
       ) : (
         <AdminLayout
           activeSection={activeSection}
@@ -468,6 +526,8 @@ export function App() {
           }}
           permissions={{
             canManageAssetTypes,
+            canManagePermitConfig,
+            canViewAuditLogs,
             canManageUsers,
             canManageRoles,
           }}
@@ -495,6 +555,18 @@ export function App() {
               canManage={canManageAssetTypes}
               onNotify={notify}
             />
+          )}
+
+          {activeSection === "permitting-config" && (
+            <PermitConfigPanel
+              roles={roles}
+              canManage={canManagePermitConfig}
+              onNotify={notify}
+            />
+          )}
+
+          {activeSection === "audit-log" && canViewAuditLogs && (
+            <AuditLogPanel onNotify={notify} />
           )}
 
           {activeSection === "users" && canManageUsers && (

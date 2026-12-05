@@ -38,8 +38,9 @@ Every hosting and mapping choice in this project must stay within **no-credit-ca
 * **Neon PostgreSQL (Free Plan — No Card):**
   * *Limits:* `100 CU-hours/month`, `1 GB` storage, and `5 GB` egress/month per project; compute auto-suspends after 5 minutes idle.
   * *Strictly Forbidden:* Frontend `setInterval` polling loops (e.g., repeatedly calling `/health/db`, `/api/metrics/summary`, or `/api/assets/geojson`), which prevent Neon from scaling to zero and burn CU-hours. Only fetch on mount, debounced map/filter interactions, and explicit user actions.
-* **MapLibre GL JS Basemap, Fonts & Sprites (Zero API Keys):**
-  * Must use **zero-API-key, free public endpoints** for vector tiles (`https://tiles.openstreetmap.us/vector/openmaptiles.json`) and font glyphs (`https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf`). Do not introduce Mapbox or paid commercial tile keys, keep linked attribution visible (`OpenStreetMap US · © OpenMapTiles · © OpenStreetMap contributors · OpenFreeMap` in [`basemapStyle.ts`](frontend/src/config/basemapStyle.ts)), and never bulk-prefetch tiles.
+* **MapLibre GL JS Basemap, Fonts & Sprites (Zero API Keys) + Mapbox Geocoding (Address Autocomplete Only):**
+  * Basemap vector tiles (`https://tiles.openstreetmap.us/vector/openmaptiles.json`) and font glyphs (`https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf`) remain **zero-API-key, free public endpoints** with linked attribution (`OpenStreetMap US · © OpenMapTiles · © OpenStreetMap contributors · OpenFreeMap` in [`basemapStyle.ts`](frontend/src/config/basemapStyle.ts)). Never bulk-prefetch tiles or swap the basemap to paid tile services.
+  * **Address Geocoding Exception:** Permitting address autocomplete calls Mapbox's Geocoding REST API v6 directly from [`MapboxAddressGeocoder.tsx`](frontend/src/components/permitting/MapboxAddressGeocoder.tsx) using an optional URL-restricted `VITE_MAPBOX_ACCESS_TOKEN` (100k free temporary geocodes/month; manual X/Y entry remains available when unset).
 
 ---
 
@@ -54,7 +55,7 @@ Every hosting and mapping choice in this project must stay within **no-credit-ca
 * **Optional v1 Path — External SSO / Firebase Auth (\$0 Spark Tier):**
   * If external SSO is added later, use **Firebase Auth** (Spark free tier) on the frontend and verify Firebase ID tokens in FastAPI, matching authenticated emails to `public.users.email`.
 * **API Write Guardrails (Active):**
-  * [`backend/app/schemas.py`](backend/app/schemas.py) and [`backend/app/guardrails.py`](backend/app/guardrails.py) enforce string-length caps, serialized JSONB size limits (`8192` bytes for `field_schema` / `attributes`), and per-table row-count ceilings (`50` asset types/users, `30` roles, `500` assets, `2000` inspections, `1000` work orders) so Neon's `1 GB` storage cap cannot be exhausted.
+  * [`backend/app/schemas.py`](backend/app/schemas.py) and [`backend/app/guardrails.py`](backend/app/guardrails.py) enforce string-length caps, serialized JSONB size limits (`8192` bytes for `field_schema` / `attributes`), and per-table row-count ceilings (`50` asset types/users/inspection result codes/maintenance schedules, `30` roles, `500` assets, `2000` inspections, `1000` work orders) so Neon's `1 GB` storage cap cannot be exhausted.
 
 ---
 
@@ -68,6 +69,11 @@ Keep this checklist updated when running SQL in Neon or changing deployment vari
   * `[x]` [`sql/03_seed.sql`](sql/03_seed.sql) — Executed on Neon (Roanoke asset types, 24 assets, 30 inspections, and 12 work orders seeded).
   * `[x]` [`sql/04_users_roles.sql`](sql/04_users_roles.sql) — Executed on Neon (`roles`, `users`, `user_roles`, and default RBAC records seeded).
   * `[x]` [`sql/05_auth.sql`](sql/05_auth.sql) — Executed on Neon (adds `public.users.password_hash`, seeds Viewer user `casey.park@roanoke-gis.demo`, and sets PBKDF2 hashes on the 4 demo accounts).
+  * `[x]` [`sql/06_automation.sql`](sql/06_automation.sql) — Executed on Neon (creates `public.inspection_result_codes` and `public.maintenance_schedules`, extends `public.inspections` with `status`, `due_date`, `result_code_id`, `schedule_id`, and `triggered_by_inspection_id`, extends `public.work_orders` with `schedule_id`, updates `sync_asset_condition_score()` to use `'completed'` inspections only, and seeds 5 default result codes + 2 sample Roanoke schedules).
+  * `[x]` [`sql/07_audit_layer.sql`](sql/07_audit_layer.sql) — Executed on Neon (creates `public.audit_log`, `public.log_table_changes()` trigger function, audit triggers on core GIS/operational tables, and 5 permitting/audit RBAC boolean columns on `public.roles`).
+  * `[x]` [`sql/08_permitting_schema.sql`](sql/08_permitting_schema.sql) — Executed on Neon (creates `permitting` schema, lookup/workflow/fee tables, decoupled `people`/`licenses`/`person_licenses`, `permits` with optional `asset_id` and geocoded X/Y + `geom`, `permit_people`, `permit_tasks`, `permit_fees`, `permit_payments`, and `permitting.v_permit_balances` view).
+  * `[x]` [`sql/09_permitting_triggers.sql`](sql/09_permitting_triggers.sql) — Executed on Neon (permit number & `x/y <-> geom` sync, submission workflow/fee auto-instantiation, task-to-permit rollup, license & fee issuance compliance gate, payment-to-fee reconciliation, and audit triggers across permitting tables).
+  * `[x]` [`sql/10_permitting_seed.sql`](sql/10_permitting_seed.sql) — Executed on Neon (seeds sample Roanoke permit types, subtypes, task templates, fee schedules, parties/licenses, and 3 standalone geocoded permits).
 * **Render Environment Variables:**
   * `DATABASE_URL`: Configured (Neon pooled `-pooler` connection string).
   * `JWT_SECRET`: Configured on Render.
@@ -79,8 +85,8 @@ Keep this checklist updated when running SQL in Neon or changing deployment vari
   * [`firebase.json`](firebase.json) sets `public: "frontend/dist"`, `Cache-Control: public, max-age=31536000, immutable` on `/assets/**`, `no-cache` on `/index.html`, and an SPA fallback rewrite to `/index.html` to minimize Spark `360 MB/day` egress.
   * [`.github/workflows/deploy-frontend.yml`](.github/workflows/deploy-frontend.yml) builds `frontend/dist` with `VITE_ENABLE_DEMO_LOGIN=false` and deploys to the `live` channel on pushes to `main` using `secrets.FIREBASE_SERVICE_ACCOUNT_ASSET_MANAGEMENT_8DE16` (configured in GitHub Secrets).
 * **Frontend Environment Files:**
-  * `frontend/.env.local` exists locally (gitignored) with `VITE_API_BASE_URL=https://asset-management-api-u5ij.onrender.com`.
-  * Optionally set `VITE_API_BASE_URL` in **GitHub Repository Settings → Secrets and variables → Actions → Variables** (defaults to `https://asset-management-api-u5ij.onrender.com`).
+  * `frontend/.env.local` exists locally (gitignored) with `VITE_API_BASE_URL=https://asset-management-api-u5ij.onrender.com` (and optional `VITE_MAPBOX_ACCESS_TOKEN` for Mapbox Geocoding API v6 address autocomplete).
+  * Optionally set `VITE_API_BASE_URL` and `VITE_MAPBOX_ACCESS_TOKEN` in **GitHub Repository Settings → Secrets and variables → Actions → Variables** (`VITE_API_BASE_URL` defaults to `https://asset-management-api-u5ij.onrender.com`).
 
 ---
 
@@ -103,7 +109,9 @@ asset-management/
 │           ├── auth.py              # POST /api/auth/login & GET /api/auth/me
 │           ├── asset_types.py       # Full CRUD for Supervisor-defined asset types
 │           ├── assets.py            # Spatial queries, CSV/GeoJSON export & asset CRUD
-│           ├── inspections.py       # Inspection log, per-asset history & POST/DELETE
+│           ├── inspections.py       # Scheduled/completed inspections, PATCH, filters & auto follow-ups
+│           ├── result_codes.py      # Full CRUD for inspection result codes & auto follow-up rules
+│           ├── schedules.py         # Recurring asset-type schedules & /run-due / /{id}/run triggers
 │           ├── work_orders.py       # Filterable work orders & POST/PATCH/DELETE
 │           ├── roles.py             # Full CRUD for flat permission roles
 │           ├── users.py             # Full CRUD for users, password updates & role assignment
@@ -117,18 +125,23 @@ asset-management/
 │       ├── types/                   # TypeScript interfaces for Auth, Admin & GIS entities
 │       ├── api/                     # Typed fetch wrapper (Bearer JWT), auth, admin & GIS APIs
 │       ├── utils/
+│       │   ├── format.ts            # Shared formatting helpers & status/condition badge styles
 │       │   └── openApiDocs.ts       # Admin-only Swagger UI launcher pre-authorized with JWT
 │       └── components/
-│           ├── AppHeader.tsx        # Navigation, signed-in user badge, Sign Out & /health pill
+│           ├── ApiHealthPill.tsx    # Render API wake/status indicator in header
+│           ├── AppHeader.tsx        # Navigation (Map, Office, Admin), user badge & Sign Out
 │           ├── LoginScreen.tsx      # Email/password login + optional env-gated demo quick-fill
-│           ├── map/                 # MapView (MapLibre GL JS), AssetDetailDrawer & AssetFormModal
-│           └── admin/               # RBAC-gated AssetTypesPanel, UsersPanel, RolesPanel
+│           ├── ToastBanner.tsx      # Shared auto-dismissing success/error notification banner
+│           ├── map/                 # MapView (MapLibre GL JS), streamlined AssetDetailDrawer (Office links) & AssetFormModal
+│           ├── office/              # OfficeView, OfficeAssetsPanel, OfficeInspectionsPanel & OfficeWorkOrdersPanel
+│           └── admin/               # RBAC-gated AssetTypesPanel, AutomationPanel, UsersPanel & RolesPanel
 ├── sql/
 │   ├── 01_schema.sql                # 3-schema PostGIS DDL (extensions, gis, public)
 │   ├── 02_triggers.sql              # updated_at & inspection-to-asset condition sync triggers
 │   ├── 03_seed.sql                  # Idempotent Roanoke, VA synthetic dataset
 │   ├── 04_users_roles.sql           # Flat roles table, users, user_roles & RBAC seed
-│   └── 05_auth.sql                  # Adds password_hash & seeds Viewer + demo hashes
+│   ├── 05_auth.sql                  # Adds password_hash & seeds Viewer + demo hashes
+│   └── 06_automation.sql            # Result codes, recurring schedules, scheduled inspections & trigger update
 ├── .firebaserc                      # Default Firebase project (asset-management-8de16)
 ├── firebase.json                    # Firebase Hosting static config, caching headers & SPA rewrite
 ├── README.md                        # Concise public-facing repository overview
@@ -136,10 +149,11 @@ asset-management/
 ```
 
 ### Summary of Completed Features
-* **PostGIS Database & Triggers:** 3-schema layout (`extensions`, `gis`, `public`), GIST/GIN/B-tree indexes, `trg_inspections_sync_condition` keeping `gis.assets.condition_score` synced to the latest inspection, Roanoke sample seed data (4 asset types, 24 point assets, 30 inspections, 12 work orders), and RBAC tables (`roles`, `users`, `user_roles`, `password_hash`).
-* **FastAPI REST API & Auth:** Deployed on Render (`uvicorn app.main:app --host 0.0.0.0 --port $PORT`, Root Directory `backend`) with HS256 Bearer JWT auth (`POST /api/auth/login`, `GET /api/auth/me`), server-side RBAC on all `/api/*` routes, `/docs` disabled by default (`ENABLE_DOCS`), Admin-only `GET /api/admin/openapi.json`, write guardrails (size/row caps), spatial `bbox` GeoJSON, meter-radius `ST_DWithin` search, streaming CSV/GeoJSON export, KPI summary metrics, and full CRUD across Asset Types, Assets, Inspections, Work Orders, Roles, and Users.
-* **React + TypeScript Auth & Admin Console:** Email/password login screen (strict in production, optional `VITE_ENABLE_DEMO_LOGIN=true` locally), `sessionStorage` Bearer token session handling, RBAC-gated Admin Console supporting Asset Types, Users (with optional password management & multi-role assignment), Roles with 7 permission checkboxes, and an Admin-only Swagger **API Docs** launcher.
-* **MapLibre GL JS Roanoke Map View:** Zero-API-key OpenMapTiles vector basemap (`Street` / `Light` themes with full linked attribution), KPI summary strip, collapsible filter & PostGIS spatial tools (`bbox` viewport filter, `ST_DWithin` nearby meter-radius search, GeoJSON/CSV export), click-to-place asset creation with dynamic `field_schema` forms, and an Asset Detail Drawer for editing assets, logging/deleting inspections, and managing work orders.
+* **PostGIS Database & Triggers:** 3-schema layout (`extensions`, `gis`, `public`), GIST/GIN/B-tree indexes, `trg_inspections_sync_condition` keeping `gis.assets.condition_score` synced strictly to the latest `completed` inspection, Roanoke sample seed data (4 asset types, 24 point assets, 30 inspections, 12 work orders), RBAC tables (`roles`, `users`, `user_roles`, `password_hash`), and automation schema/seed (`06_automation.sql`: `inspection_result_codes`, `maintenance_schedules`, extended `inspections` & `work_orders` columns).
+* **FastAPI REST API & Auth:** Deployed on Render (`uvicorn app.main:app --host 0.0.0.0 --port $PORT`, Root Directory `backend`) with HS256 Bearer JWT auth (`POST /api/auth/login`, `GET /api/auth/me`), hardened server-side RBAC/DB error handling on all `/api/*` routes, `/docs` disabled by default (`ENABLE_DOCS`), Admin-only `GET /api/admin/openapi.json`, write guardrails (size/row caps), spatial `bbox` GeoJSON, meter-radius `ST_DWithin` search, streaming CSV/GeoJSON export, KPI summary metrics, full CRUD across Asset Types, Assets, Inspections (including `PATCH`, `status`/`result_code_id`/`search` filters, and automatic follow-up inspection creation), Work Orders (with `search`), Result Codes, Recurring Schedules (`/run-due`, `/{id}/run`), Roles, and Users.
+* **React + TypeScript Auth & Admin Console:** Email/password login screen (strict in production, optional `VITE_ENABLE_DEMO_LOGIN=true` locally), `sessionStorage` Bearer token session handling, shared UI primitives (`ApiHealthPill`, `ToastBanner`, `utils/format.ts`), RBAC-gated Admin Console supporting Asset Types, **Automation** (**Recurring Schedules** + **Inspection Result Codes** sub-tabs with Run Due / Run Now / Pause-Resume / Archive-Restore), Users (with optional password management & multi-role assignment), Roles with 7 permission checkboxes, and an Admin-only Swagger **API Docs** launcher.
+* **Office View (`React.lazy`):** Dedicated operational workspace linked bidirectionally with Map View, providing searchable Assets, Inspections, and Work Orders panels (`OfficeAssetsPanel`, `OfficeInspectionsPanel`, `OfficeWorkOrdersPanel`), scheduled-inspection completion, result-code selection with follow-up previews, and one-time mount `run-due` schedule evaluation plus a manual **Run Due Schedules** button.
+* **MapLibre GL JS Roanoke Map View (`React.lazy`):** Zero-API-key OpenMapTiles vector basemap (`Street` / `Light` themes with full linked attribution), KPI summary strip, collapsible filter & PostGIS spatial tools (`bbox` viewport filter, `ST_DWithin` nearby meter-radius search, GeoJSON/CSV export), click-to-place asset creation with dynamic `field_schema` forms, and a streamlined `AssetDetailDrawer` focused on asset details/editing plus deep links into Office View for inspection and work-order workflows.
 * **Firebase Spark Hosting & GitHub Actions CI/CD:** Live static hosting on `https://asset-management-8de16.web.app` via `firebase.json` / `.firebaserc`, with `.github/workflows/deploy-frontend.yml` auto-deploying frontend changes pushed to `main`.
 
 ---
@@ -158,8 +172,10 @@ asset-management/
 | **Permissions & Role Modeling** | **Flat `public.roles` table** with 7 boolean columns (`can_*`) + `public.user_roles` junction table. | **Said no to a separate `permissions` / `role_permissions` table.** With only 7 bounded capabilities, boolean columns on `public.roles` keep SQL simple while `user_roles` still allows multiple roles per user. |
 | **Initial Geometry Scope** | **Points-only (`Point`, EPSG:4326)** for v0. | **Said no to `LineString` and `Polygon` editing in v0.** Starting with points avoids multi-layer styling and vertex-drawing complexity upfront (`gis.assets.geom` can be widened later via `ALTER TABLE`). |
 | **PostgreSQL Schema Layout** | **3 schemas:** `extensions` (PostGIS), `gis` (spatial features), `public` (operational & RBAC tables). | **Said no to placing everything in `public` or mixing PostGIS's 1,000+ functions into `gis`.** Isolating PostGIS in `extensions` keeps database browsers clean. |
-| **Condition Score Synchronization** | **Kept SQL trigger** (`trg_inspections_sync_condition` in `02_triggers.sql`). | **Said no to Python-only score updates.** Keeping the trigger in PostgreSQL prevents drift across SQL/seed/API writes and demonstrates SQL trigger design. |
+| **Condition Score Synchronization** | **Kept SQL trigger** (`trg_inspections_sync_condition` in `02_triggers.sql`, updated in `06_automation.sql` to filter `status = 'completed'`). | **Said no to Python-only score updates or letting `scheduled`/`cancelled` rows alter scores.** Keeping the trigger in PostgreSQL prevents drift across SQL/seed/API writes while keeping pending scheduled inspections out of asset scores. |
 | **Inspections vs. Work Orders Relationship** | **Independent tables** with an optional link from `work_orders.inspection_id` → `inspections.id`. | Inspections are **not** required to live inside a work order—routine inspections can stand alone, trigger a repair work order, or work orders can be created independently (`inspection_id = NULL`). |
+| **Map View vs. Office View Separation** | Dedicated **Office View** for full inspection/work-order completion and cross-entity search, with bidirectional deep links to/from **Map View**. | **Said no to crowding full inspection and work-order management workflows inside the map drawer.** Keeping the map drawer lightweight preserves map ergonomics while giving office staff dedicated list/search views. |
+| **Recurring Scheduling & Auto Follow-Up Inspections (\$0 Compliant)** | Evaluate due schedules once on Office View mount (`didAutoRunDueRef`) plus manual Run buttons with open-task deduplication; create result-code follow-ups synchronously in the inspection completion transaction. | **Said no to Render Cron Jobs, Background Workers, and `setInterval` polling loops.** On-demand evaluation keeps Neon scaling to zero and stays within free Render/Neon limits. |
 | **Map Location & Basemap** | **Roanoke, VA** (`[-79.9414, 37.2710]`, zoom `12.5`) + **OSM US OpenMapTiles** (`openmaptiles.json`) + **OpenFreeMap** glyphs. | Chose zero-API-key community vector tiles and fonts over keyed commercial providers. |
 | **Build Order & Frontend Language** | **Backend first → Admin Menu first → Map View next**, using strict **TypeScript** throughout `frontend/`. | **Said no to building everything at once.** Verifying Neon + Render first and completing Admin schemas/RBAC before the map kept each slice testable. |
 
@@ -184,6 +200,8 @@ asset-management/
    * Bare `npm` / `npx` fails in Windows PowerShell (`npm.ps1` blocked by Execution Policy)—always invoke **`npm.cmd`** and **`npx.cmd`**.
    * Windows PowerShell 5.1 does not support `&&` statement chaining—use `;` instead.
    * Vite/Rollup on Windows occasionally throws a transient `EPERM: operation not permitted, mkdir '.../frontend/dist/assets'` during `npm.cmd run build`; re-running the exact build command resolves it.
+8. **One-Time Due-Schedule Evaluation on Office View Mount:**
+   * [`OfficeView.tsx`](frontend/src/components/office/OfficeView.tsx) triggers `POST /api/schedules/run-due` strictly once per mount (guarded by `didAutoRunDueRef`, never on a timer) inside a non-blocking `try/catch` so Neon still scales to zero and Office View remains usable even before [`sql/06_automation.sql`](sql/06_automation.sql) is applied.
 
 ---
 
@@ -192,19 +210,26 @@ asset-management/
 ### Schemas & Tables
 * **`extensions`:** PostGIS 3.6 extension and internal spatial catalog tables.
 * **`gis`:** `gis.asset_types` (`code`, `label`, `geometry_type`, `color`, `field_schema` `jsonb`, `is_active`) and `gis.assets` (`asset_tag`, `asset_type_id`, `name`, `status`, `condition_score`, `install_date`, `attributes` `jsonb`, `geom` `Point 4326`).
-* **`public`:** `public.inspections`, `public.work_orders`, `public.roles` (7 `can_*` boolean columns), `public.users` (with `password_hash`), and `public.user_roles`.
+* **`public`:** `public.audit_log`, `public.inspection_result_codes`, `public.maintenance_schedules`, `public.inspections` (`status`, `due_date`, `result_code_id`, `schedule_id`, `triggered_by_inspection_id`), `public.work_orders` (`schedule_id`), `public.roles` (12 `can_*` boolean columns), `public.users` (with `password_hash`), and `public.user_roles`.
+* **`permitting`:** `permit_types`, `permit_subtypes`, `workflow_task_templates`, `fee_schedules`, `people`, `licenses`, `person_licenses`, `permits` (nullable `asset_id`, geocoded `longitude`/`latitude`/`geom`), `permit_people`, `permit_tasks`, `permit_fees`, `permit_payments`, and `v_permit_balances` view.
 
 ### FastAPI Endpoints
 | Category | Method & Path | Auth / Permission | Description |
 | :--- | :--- | :--- | :--- |
 | **System** | `GET /`, `GET /health`, `GET /health/db` | Public | Service metadata, lightweight Render wake/health check, and Neon + PostGIS check |
-| **Auth** | `POST /api/auth/login` · `GET /api/auth/me` | Public (`login`) · JWT (`me`) | Email/password login returning HS256 Bearer JWT and active user RBAC profile |
+| **Auth** | `POST /api/auth/login` · `GET /api/auth/me` | Public (`login`) · JWT (`me`) | Email/password login returning HS256 Bearer JWT and active user RBAC profile (sets `app.current_user_id`) |
 | **Admin Docs** | `GET /api/admin/openapi.json` | `ADMIN` role | OpenAPI schema fetched by the Admin Console's **API Docs** button |
+| **Audit Logs** | `GET /api/audit-logs` | `audit:view` | Filterable cross-module `public.audit_log` history with `old_data`/`new_data` snapshots |
+| **Permitting Config** | `GET/POST /api/permitting/types`, `subtypes`, `task-templates`, `fee-schedules` + `PATCH`/`DELETE` | JWT (`GET`) · `permits:config` | Manage permit classifications, compliance flags, workflow steps, and fee schedules |
+| **Parties & Licenses** | `GET/POST /api/permitting/people`, `licenses`, `person-licenses` + `PATCH`/`DELETE` | JWT (`GET`) · `permits:manage` | Manage decoupled applicants/contractors/organizations and multi-holder trade licenses |
+| **Permits** | `GET /api/permits/geojson`, `GET/POST /api/permits`, `GET/PATCH/DELETE /api/permits/{id}`, `/people`, `/tasks/{id}`, `/fees`, `/payments` | JWT (`GET`) · `permits:manage` / `permits:review` / `permits:payments` | Full permit lifecycle, Mapbox-geocoded X/Y overlay GeoJSON, task review, compliance-gated issuance, and payment reconciliation |
 | **Asset Types** | `GET`, `POST /api/asset-types` · `GET`, `PATCH`, `DELETE /api/asset-types/{id}` | JWT (`GET`) · `asset_types:manage` | List with live asset counts, create, update/archive, or delete unused types |
 | **Assets (Spatial)** | `GET /api/assets/geojson` · `GET /api/assets/nearby` · `GET /api/assets/export` | JWT (`geojson`/`nearby`) · `data:export` | Viewport `bbox` GeoJSON, meter-radius search (`ST_DWithin`), and CSV/GeoJSON downloads |
 | **Assets (CRUD)** | `GET`, `POST /api/assets` · `GET`, `PATCH`, `DELETE /api/assets/{id}` | JWT (`GET`) · `assets:write` | Paginated list, detail (with schema, inspections & work orders), create, update/move, delete |
-| **Inspections** | `GET`, `POST /api/inspections` · `GET`, `POST /api/assets/{asset_id}/inspections` · `DELETE /api/inspections/{id}` | JWT (`GET`) · `inspections:create` | Filterable inspection log, per-asset history, logging & deletion (syncs condition via trigger) |
-| **Work Orders** | `GET`, `POST /api/work-orders` · `GET`, `PATCH`, `DELETE /api/work-orders/{id}` | JWT (`GET`) · `work_orders:manage` | Filterable work orders (`status`, `priority`, `asset_id`, `overdue`) and full lifecycle CRUD |
+| **Inspections** | `GET`, `POST /api/inspections` · `GET`, `POST /api/assets/{asset_id}/inspections` · `PATCH`, `DELETE /api/inspections/{id}` | JWT (`GET`) · `inspections:create` | Searchable/filterable (`status`, `result_code_id`, `search`) inspections, scheduled completion, result-code auto follow-ups & trigger-synced condition scores |
+| **Result Codes** | `GET`, `POST /api/inspection-result-codes` · `PATCH`, `DELETE /api/inspection-result-codes/{id}` | JWT (`GET`) · `asset_types:manage` | Inspection result codes with configurable automatic follow-up inspection intervals |
+| **Schedules** | `GET`, `POST /api/schedules` · `PATCH`, `DELETE /api/schedules/{id}` · `POST /api/schedules/run-due` · `POST /api/schedules/{id}/run` | JWT (`GET`) · `run-due` (`asset_types:manage` / `inspections:create` / `work_orders:manage`) · `asset_types:manage` | Recurring per-asset-type maintenance schedules generating scheduled inspections/work orders without duplicating active tasks |
+| **Work Orders** | `GET`, `POST /api/work-orders` · `GET`, `PATCH`, `DELETE /api/work-orders/{id}` | JWT (`GET`) · `work_orders:manage` | Filterable/searchable work orders (`status`, `priority`, `asset_id`, `overdue`, `search`, `schedule_id` lineage) and full lifecycle CRUD |
 | **Roles** | `GET`, `POST /api/roles` · `GET`, `PATCH`, `DELETE /api/roles/{id}` | `roles:manage` or `users:manage` (`GET`) · `roles:manage` | Full CRUD for flat permission roles (protects system & assigned roles) |
 | **Users** | `GET`, `POST /api/users` · `GET`, `PATCH`, `DELETE /api/users/{id}` · `PUT /api/users/{id}/roles` | `users:manage` | Full user CRUD (with password updates) and atomic multi-role assignment |
 | **Metrics** | `GET /api/metrics/summary` | JWT | Aggregate counts by status, condition score, asset type, and open work orders |
@@ -238,5 +263,6 @@ npx.cmd --yes firebase-tools deploy --only hosting --project asset-management-8d
 
 ## 9. Remaining Roadmap
 
-1. **End-to-End Live Verification:** Smoke-test `https://asset-management-8de16.web.app` across Admin, Supervisor, Inspector, and Viewer accounts (confirming Render CORS, MapLibre tiles/attribution, asset creation, inspection condition sync, work-order updates, and Admin API Docs).
-2. **Optional Enhancements:** Vite `manualChunks` code-splitting for MapLibre, custom domain, or `LineString` / `Polygon` geometry editing if needed later.
+1. **Run Permitting & Audit SQL Migrations in Neon (Before Deploying Backend):** Execute [`sql/07_audit_layer.sql`](sql/07_audit_layer.sql), [`sql/08_permitting_schema.sql`](sql/08_permitting_schema.sql), [`sql/09_permitting_triggers.sql`](sql/09_permitting_triggers.sql), and [`sql/10_permitting_seed.sql`](sql/10_permitting_seed.sql) in order in the Neon SQL Editor (then mark them `[x]` in Section 3).
+2. **Configure Mapbox Geocoding Token & Verify Live:** Add `VITE_MAPBOX_ACCESS_TOKEN` (URL-restricted public token) to `frontend/.env.local` and GitHub Actions Variables, push to `main` so Render & Firebase deploy, and smoke-test Permits (Mapbox geocoding, temporary map graphic overlay, workflow rollup, license issuance gate, payment reconciliation) and Admin Audit Log / Permitting Config.
+3. **Optional Enhancements:** Split MapLibre into finer Vite `manualChunks` if desired (`MapView`, `OfficeView`, and `PermitsView` already lazy-load via `React.lazy`), add a custom domain, or add `LineString` / `Polygon` geometry editing later.

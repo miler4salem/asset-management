@@ -8,9 +8,13 @@ from app.config import get_cors_origins, get_database_url, is_docs_enabled
 from app.routers import (
     asset_types,
     assets,
+    audit_logs,
     auth,
     inspections,
     metrics,
+    permits,
+    permitting_config,
+    permitting_parties,
     result_codes,
     roles,
     schedules,
@@ -22,8 +26,8 @@ docs_enabled = is_docs_enabled()
 
 app = FastAPI(
     title="GIS Asset Management API",
-    version="0.4.0",
-    description="FastAPI + PostGIS REST API for municipal GIS asset management.",
+    version="0.5.0",
+    description="FastAPI + PostGIS REST API for municipal GIS asset management and permitting.",
     docs_url="/docs" if docs_enabled else None,
     redoc_url="/redoc" if docs_enabled else None,
     openapi_url="/openapi.json" if docs_enabled else None,
@@ -47,6 +51,10 @@ app.include_router(schedules.router)
 app.include_router(roles.router)
 app.include_router(users.router)
 app.include_router(metrics.router)
+app.include_router(audit_logs.router)
+app.include_router(permitting_config.router)
+app.include_router(permitting_parties.router)
+app.include_router(permits.router)
 
 
 @app.get("/api/admin/openapi.json", include_in_schema=False)

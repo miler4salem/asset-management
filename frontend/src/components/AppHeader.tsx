@@ -1,5 +1,6 @@
 import {
   ClipboardList,
+  FileCheck2,
   LogOut,
   Map as MapIcon,
   MapPin,
@@ -8,7 +9,7 @@ import {
 import type { ApiHealthState, AuthUser } from "../types/admin";
 import { ApiHealthPill } from "./ApiHealthPill";
 
-export type TopView = "admin" | "office" | "map";
+export type TopView = "admin" | "office" | "permits" | "map";
 
 interface AppHeaderProps {
   activeView: TopView;
@@ -76,6 +77,18 @@ export function AppHeader({
           >
             <ClipboardList className="h-4 w-4" />
             Office View
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeView("permits")}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition ${
+              activeView === "permits"
+                ? "bg-white text-slate-900 shadow-sm"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <FileCheck2 className="h-4 w-4" />
+            Permits
           </button>
           <button
             type="button"

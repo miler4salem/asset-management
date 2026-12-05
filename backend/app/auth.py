@@ -193,7 +193,12 @@ def fetch_auth_user(conn: psycopg.Connection, user_id: UUID) -> CurrentUser | No
             COALESCE(BOOL_OR(r.can_write_assets), false) AS can_write_assets,
             COALESCE(BOOL_OR(r.can_create_inspections), false) AS can_create_inspections,
             COALESCE(BOOL_OR(r.can_manage_work_orders), false) AS can_manage_work_orders,
-            COALESCE(BOOL_OR(r.can_export_data), false) AS can_export_data
+            COALESCE(BOOL_OR(r.can_export_data), false) AS can_export_data,
+            COALESCE(BOOL_OR(r.can_manage_permits), false) AS can_manage_permits,
+            COALESCE(BOOL_OR(r.can_review_permits), false) AS can_review_permits,
+            COALESCE(BOOL_OR(r.can_manage_permit_config), false) AS can_manage_permit_config,
+            COALESCE(BOOL_OR(r.can_process_payments), false) AS can_process_payments,
+            COALESCE(BOOL_OR(r.can_view_audit_logs), false) AS can_view_audit_logs
         FROM public.users AS u
         LEFT JOIN public.user_roles AS ur
             ON ur.user_id = u.id
@@ -220,6 +225,15 @@ def fetch_auth_user(conn: psycopg.Connection, user_id: UUID) -> CurrentUser | No
     )
 
 
+def set_audit_actor(conn: psycopg.Connection, user_id: UUID) -> None:
+    """Bind `app.current_user_id` transaction-locally for Neon pooler safety."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT set_config('app.current_user_id', %s, true);",
+            (str(user_id),),
+        )
+
+
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     conn: psycopg.Connection = Depends(get_db),
@@ -233,6 +247,7 @@ def get_current_user(
     user = fetch_auth_user(conn, user_id)
     if user is None or not user.is_active:
         raise _unauthorized("User account is inactive or no longer exists")
+    set_audit_actor(conn, user.id)
     return user
 
 

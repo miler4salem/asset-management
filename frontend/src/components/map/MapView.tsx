@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Crosshair,
   Download,
+  FileText,
   Filter,
   Layers,
   MapPin,
@@ -12,6 +13,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  X,
 } from "lucide-react";
 import * as maplibregl from "maplibre-gl";
 import type {
@@ -31,6 +33,7 @@ import {
   fetchNearbyAssets,
   updateAsset,
 } from "../../api/gis";
+import { fetchPermitsGeoJson } from "../../api/permitting";
 import {
   buildRoanokeBasemapStyle,
   type BasemapTheme,
@@ -48,7 +51,9 @@ import type {
   MapNavigationTarget,
   MetricsSummary,
   OfficeSection,
+  TemporaryPermitGraphic,
 } from "../../types/gis";
+import type { PermitGeoJsonCollection } from "../../types/permitting";
 import { escapeHtml } from "../../utils/format";
 import { AssetDetailDrawer } from "./AssetDetailDrawer";
 import { AssetFormModal } from "./AssetFormModal";
@@ -65,6 +70,7 @@ interface MapViewProps {
     assetLabel: string;
     action?: "log-inspection" | "create-work-order";
   }) => void;
+  onOpenPermitInPermits?: (permitId: string) => void;
   onNotify: (kind: "success" | "error", text: string) => void;
   onRefreshAssetTypes: () => Promise<void>;
 }
@@ -147,6 +153,7 @@ export function MapView({
   currentUser,
   focusTarget = null,
   onOpenInOffice,
+  onOpenPermitInPermits,
   onNotify,
   onRefreshAssetTypes,
 }: MapViewProps) {
@@ -196,12 +203,80 @@ export function MapView({
   const [editingAsset, setEditingAsset] = useState<AssetDetail | null>(null);
   const [exporting, setExporting] = useState<"geojson" | "csv" | null>(null);
 
+  // Temporary Permit Graphic Layer state (no GIS asset records created)
+  const [activeTempPermitGraphic, setActiveTempPermitGraphic] =
+    useState<TemporaryPermitGraphic | null>(null);
+  const [showTempPermitsOverlay, setShowTempPermitsOverlay] = useState(false);
+  const [overlayPermitsGeoJson, setOverlayPermitsGeoJson] =
+    useState<PermitGeoJsonCollection | null>(null);
+  const [loadingPermitsOverlay, setLoadingPermitsOverlay] = useState(false);
+
+  const tempPermitFeatureCollection = useMemo(() => {
+    const features: Array<{
+      type: "Feature";
+      id: string;
+      geometry: { type: "Point"; coordinates: [number, number] };
+      properties: Record<string, unknown>;
+    }> = [];
+
+    if (showTempPermitsOverlay && overlayPermitsGeoJson) {
+      for (const feat of overlayPermitsGeoJson.features) {
+        features.push({
+          type: "Feature",
+          id: feat.id,
+          geometry: feat.geometry,
+          properties: {
+            ...feat.properties,
+            is_focused: activeTempPermitGraphic?.id === feat.properties.id,
+          },
+        });
+      }
+    }
+
+    if (
+      activeTempPermitGraphic &&
+      !features.some(
+        (item) => item.properties.id === activeTempPermitGraphic.id,
+      )
+    ) {
+      features.push({
+        type: "Feature",
+        id: activeTempPermitGraphic.id,
+        geometry: {
+          type: "Point",
+          coordinates: [
+            activeTempPermitGraphic.longitude,
+            activeTempPermitGraphic.latitude,
+          ],
+        },
+        properties: {
+          id: activeTempPermitGraphic.id,
+          permit_number: activeTempPermitGraphic.permit_number,
+          title: activeTempPermitGraphic.title,
+          status: activeTempPermitGraphic.status,
+          site_address: activeTempPermitGraphic.site_address,
+          permit_subtype_name: activeTempPermitGraphic.permit_subtype_name,
+          longitude: activeTempPermitGraphic.longitude,
+          latitude: activeTempPermitGraphic.latitude,
+          is_focused: true,
+        },
+      });
+    }
+
+    return {
+      type: "FeatureCollection" as const,
+      features,
+    };
+  }, [activeTempPermitGraphic, showTempPermitsOverlay, overlayPermitsGeoJson]);
+
   // Refs to avoid stale closures and out-of-order responses
   const geoJsonReqIdRef = useRef(0);
   const detailReqIdRef = useRef(0);
   const nearbyReqIdRef = useRef(0);
   const geoJsonRef = useRef<AssetFeatureCollection>(geoJson);
   geoJsonRef.current = geoJson;
+  const tempPermitFeaturesRef = useRef(tempPermitFeatureCollection);
+  tempPermitFeaturesRef.current = tempPermitFeatureCollection;
   const colorModeRef = useRef<ColorMode>(colorMode);
   colorModeRef.current = colorMode;
   const selectedAssetIdRef = useRef<string | null>(selectedAssetId);
@@ -533,6 +608,62 @@ export function MapView({
         },
       });
     }
+
+    if (!map.getSource("temp-permit-graphic")) {
+      map.addSource("temp-permit-graphic", {
+        type: "geojson",
+        data: tempPermitFeaturesRef.current as unknown as Parameters<
+          GeoJSONSource["setData"]
+        >[0],
+      });
+    }
+    if (!map.getLayer("temp-permit-halo")) {
+      map.addLayer({
+        id: "temp-permit-halo",
+        type: "circle",
+        source: "temp-permit-graphic",
+        paint: {
+          "circle-radius": 16,
+          "circle-color": "#c084fc",
+          "circle-opacity": 0.28,
+          "circle-stroke-width": 1.5,
+          "circle-stroke-color": "#9333ea",
+          "circle-stroke-opacity": 0.75,
+        },
+      });
+    }
+    if (!map.getLayer("temp-permit-point")) {
+      map.addLayer({
+        id: "temp-permit-point",
+        type: "circle",
+        source: "temp-permit-graphic",
+        paint: {
+          "circle-radius": 8,
+          "circle-color": "#9333ea",
+          "circle-stroke-width": 2.5,
+          "circle-stroke-color": "#ffffff",
+        },
+      });
+    }
+    if (!map.getLayer("temp-permit-label")) {
+      map.addLayer({
+        id: "temp-permit-label",
+        type: "symbol",
+        source: "temp-permit-graphic",
+        layout: {
+          "text-field": ["get", "permit_number"],
+          "text-font": ["Noto Sans Bold"],
+          "text-size": 11,
+          "text-offset": [0, 1.4],
+          "text-anchor": "top",
+        },
+        paint: {
+          "text-color": "#581c87",
+          "text-halo-color": "#ffffff",
+          "text-halo-width": 1.6,
+        },
+      });
+    }
   }, []);
 
   // Initialize MapLibre GL JS once
@@ -604,6 +735,32 @@ export function MapView({
       popup.remove();
     });
 
+    map.on("mouseenter", "temp-permit-point", (event: MapLayerMouseEvent) => {
+      if (interactionModeRef.current !== "inspect") return;
+      map.getCanvas().style.cursor = "pointer";
+      const feature = event.features?.[0];
+      if (!feature || feature.geometry.type !== "Point") return;
+      const props = feature.properties as Record<string, unknown>;
+      const coords = feature.geometry.coordinates as [number, number];
+      popup
+        .setLngLat(coords)
+        .setHTML(
+          `<div style="font-family:system-ui,sans-serif;font-size:12px;line-height:1.4;">
+            <div style="font-weight:600;color:#581c87;">Permit ${escapeHtml(String(props.permit_number ?? ""))} (Temp Graphic)</div>
+            <div style="color:#0f172a;margin-top:2px;">${escapeHtml(String(props.title ?? ""))}</div>
+            <div style="color:#475569;margin-top:1px;">${escapeHtml(String(props.permit_subtype_name ?? ""))} · ${escapeHtml(String(props.status ?? ""))}</div>
+          </div>`,
+        )
+        .addTo(map);
+    });
+
+    map.on("mouseleave", "temp-permit-point", () => {
+      if (interactionModeRef.current === "inspect") {
+        map.getCanvas().style.cursor = "";
+      }
+      popup.remove();
+    });
+
     map.on("click", (event: MapLayerMouseEvent) => {
       const mode = interactionModeRef.current;
       const lngLat: [number, number] = [event.lngLat.lng, event.lngLat.lat];
@@ -619,6 +776,36 @@ export function MapView({
 
       if (mode === "nearby") {
         void runNearbyLookup(lngLat[0], lngLat[1], nearbyRadiusRef.current);
+        return;
+      }
+
+      const permitHits = map.queryRenderedFeatures(event.point, {
+        layers: ["temp-permit-point"],
+      });
+      const permitHitProps = permitHits[0]?.properties as
+        | Record<string, unknown>
+        | undefined;
+      if (permitHitProps && typeof permitHitProps.id === "string") {
+        const hitCoords =
+          permitHits[0].geometry.type === "Point"
+            ? (permitHits[0].geometry.coordinates as [number, number])
+            : lngLat;
+        setSelectedAssetId(null);
+        setSelectedAsset(null);
+        setActiveTempPermitGraphic({
+          id: permitHitProps.id,
+          permit_number: String(permitHitProps.permit_number ?? ""),
+          title: String(permitHitProps.title ?? ""),
+          status: String(permitHitProps.status ?? ""),
+          site_address: permitHitProps.site_address
+            ? String(permitHitProps.site_address)
+            : null,
+          permit_subtype_name: String(
+            permitHitProps.permit_subtype_name ?? "",
+          ),
+          longitude: hitCoords[0],
+          latitude: hitCoords[1],
+        });
         return;
       }
 
@@ -640,10 +827,24 @@ export function MapView({
     };
   }, [openAssetById, runNearbyLookup, syncCustomSourcesAndLayers]);
 
-  // Focus & fly to asset when navigated from Office View
+  // Focus & fly to asset or temporary permit graphic when navigated
   useEffect(() => {
     if (!focusTarget) return;
-    void openAssetById(focusTarget.assetId, { flyTo: true });
+    if (focusTarget.permitGraphic) {
+      const graphic = focusTarget.permitGraphic;
+      setSelectedAssetId(null);
+      setSelectedAsset(null);
+      setActiveTempPermitGraphic(graphic);
+      mapRef.current?.flyTo({
+        center: [graphic.longitude, graphic.latitude],
+        zoom: Math.max(mapRef.current.getZoom(), 16),
+        duration: 650,
+      });
+      return;
+    }
+    if (focusTarget.assetId) {
+      void openAssetById(focusTarget.assetId, { flyTo: true });
+    }
   }, [focusTarget, openAssetById]);
 
   // Update map cursor based on interaction mode
@@ -689,6 +890,22 @@ export function MapView({
       );
     }
   }, [geoJson]);
+
+  // Push temporary permit graphic GeoJSON updates into source
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const source = map.getSource("temp-permit-graphic") as
+      | GeoJSONSource
+      | undefined;
+    if (source) {
+      source.setData(
+        tempPermitFeatureCollection as unknown as Parameters<
+          GeoJSONSource["setData"]
+        >[0],
+      );
+    }
+  }, [tempPermitFeatureCollection]);
 
   // Update paint color mode
   useEffect(() => {
@@ -772,6 +989,33 @@ export function MapView({
     setBboxFilter(bbox);
   };
 
+  const handleToggleTempPermitsOverlay = async () => {
+    if (showTempPermitsOverlay) {
+      setShowTempPermitsOverlay(false);
+      setOverlayPermitsGeoJson(null);
+      return;
+    }
+    setLoadingPermitsOverlay(true);
+    try {
+      const collection = await fetchPermitsGeoJson();
+      setOverlayPermitsGeoJson(collection);
+      setShowTempPermitsOverlay(true);
+      onNotify(
+        "success",
+        `Loaded ${collection.features.length} geocoded permit(s) onto temporary graphic layer.`,
+      );
+    } catch (error) {
+      onNotify(
+        "error",
+        error instanceof Error
+          ? error.message
+          : "Could not load temporary permits layer.",
+      );
+    } finally {
+      setLoadingPermitsOverlay(false);
+    }
+  };
+
   const handleClearFilters = () => {
     setSearchInput("");
     setDebouncedSearch("");
@@ -781,6 +1025,9 @@ export function MapView({
     setBboxFilter(null);
     setNearbyPoint(null);
     setNearbyFeatures([]);
+    setShowTempPermitsOverlay(false);
+    setOverlayPermitsGeoJson(null);
+    setActiveTempPermitGraphic(null);
     if (interactionMode === "nearby") {
       setInteractionMode("inspect");
     }
@@ -1191,6 +1438,36 @@ export function MapView({
                 )}
               </div>
 
+              {/* Temporary Permits Overlay (No GIS Assets Created) */}
+              <div className="space-y-2 rounded-xl border border-purple-200 bg-purple-50/50 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-purple-950">
+                    <FileText className="h-3.5 w-3.5 text-purple-700" />
+                    Temp Permits Graphic
+                  </span>
+                  <button
+                    type="button"
+                    disabled={loadingPermitsOverlay}
+                    onClick={() => void handleToggleTempPermitsOverlay()}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                      showTempPermitsOverlay
+                        ? "bg-purple-700 text-white"
+                        : "border border-purple-300 bg-white text-purple-800 hover:bg-purple-100"
+                    }`}
+                  >
+                    {loadingPermitsOverlay
+                      ? "Loading..."
+                      : showTempPermitsOverlay
+                        ? "Hide Layer"
+                        : "Show Permits"}
+                  </button>
+                </div>
+                <p className="text-[11px] text-purple-900/80">
+                  Draws geocoded permits as a transient purple graphic layer
+                  without creating GIS assets.
+                </p>
+              </div>
+
               {/* Export Controls (RBAC-gated) */}
               {canExportData && (
                 <div className="space-y-2 border-t border-slate-200 pt-3">
@@ -1401,9 +1678,69 @@ export function MapView({
                   ))}
             </div>
             <div className="mt-2 border-t border-slate-100 pt-1.5 text-[10px] text-slate-500">
-              Amber halo = repair needed or open work order
+              Amber halo = repair needed · Purple pin = temp permit graphic
             </div>
           </div>
+
+          {/* Floating Temporary Permit Graphic Card */}
+          {activeTempPermitGraphic && (
+            <div className="pointer-events-auto absolute right-3 bottom-12 z-20 w-80 rounded-xl border border-purple-300 bg-white/95 p-4 shadow-lg backdrop-blur">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-semibold text-purple-800 uppercase">
+                    Temp Permit Graphic · No Asset
+                  </span>
+                  <div className="mt-1 font-mono text-sm font-bold text-slate-900">
+                    {activeTempPermitGraphic.permit_number}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTempPermitGraphic(null)}
+                  title="Clear temporary permit graphic"
+                  className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="mt-1 text-xs font-semibold text-slate-900">
+                {activeTempPermitGraphic.title}
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-600">
+                {activeTempPermitGraphic.permit_subtype_name} ·{" "}
+                {activeTempPermitGraphic.status.replaceAll("_", " ")}
+              </div>
+              {activeTempPermitGraphic.site_address && (
+                <div className="mt-1 text-[11px] text-slate-700">
+                  {activeTempPermitGraphic.site_address}
+                </div>
+              )}
+              <div className="mt-2 rounded bg-purple-50 px-2 py-1 font-mono text-[11px] text-purple-900">
+                X: {activeTempPermitGraphic.longitude.toFixed(6)} · Y:{" "}
+                {activeTempPermitGraphic.latitude.toFixed(6)}
+              </div>
+              <div className="mt-3 flex items-center gap-2">
+                {onOpenPermitInPermits && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenPermitInPermits(activeTempPermitGraphic.id)
+                    }
+                    className="flex-1 rounded-lg bg-purple-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-purple-800"
+                  >
+                    Open in Permits
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveTempPermitGraphic(null)}
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Slide-over Asset Detail Drawer */}

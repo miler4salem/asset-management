@@ -294,8 +294,20 @@ export interface OfficeNavigationTarget {
   nonce: number;
 }
 
+export interface TemporaryPermitGraphic {
+  id: string;
+  permit_number: string;
+  title: string;
+  status: string;
+  site_address: string | null;
+  permit_subtype_name: string;
+  longitude: number;
+  latitude: number;
+}
+
 export interface MapNavigationTarget {
-  assetId: string;
+  assetId?: string;
+  permitGraphic?: TemporaryPermitGraphic;
   nonce: number;
 }
 

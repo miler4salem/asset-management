@@ -40,7 +40,12 @@ export type PermissionKey =
   | "assets:write"
   | "inspections:create"
   | "work_orders:manage"
-  | "data:export";
+  | "data:export"
+  | "permits:manage"
+  | "permits:review"
+  | "permits:config"
+  | "permits:payments"
+  | "audit:view";
 
 export interface PermissionDefinition {
   key: PermissionKey;
@@ -83,6 +88,31 @@ export const PERMISSIONS_CATALOG: PermissionDefinition[] = [
     key: "data:export",
     label: "Export Data",
     description: "Download GeoJSON and CSV asset inventories.",
+  },
+  {
+    key: "permits:manage",
+    label: "Manage Permits & Parties",
+    description: "Create, edit, submit, and issue permits, parties, and licenses.",
+  },
+  {
+    key: "permits:review",
+    label: "Review Permit Tasks",
+    description: "Update, approve, waive, or request revisions on permit workflow tasks.",
+  },
+  {
+    key: "permits:config",
+    label: "Configure Permitting",
+    description: "Manage permit types, subtypes, workflow templates, and fee schedules.",
+  },
+  {
+    key: "permits:payments",
+    label: "Process Permit Payments",
+    description: "Assess or waive permit fees and record financial payments.",
+  },
+  {
+    key: "audit:view",
+    label: "View Audit Logs",
+    description: "Inspect unified row-level audit log history across modules.",
   },
 ];
 

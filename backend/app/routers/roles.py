@@ -31,6 +31,11 @@ _ROLE_SELECT = """
         r.can_create_inspections,
         r.can_manage_work_orders,
         r.can_export_data,
+        r.can_manage_permits,
+        r.can_review_permits,
+        r.can_manage_permit_config,
+        r.can_process_payments,
+        r.can_view_audit_logs,
         r.created_at,
         r.updated_at,
         COUNT(ur.user_id)::int AS user_count
@@ -143,9 +148,14 @@ def create_role(
                     can_write_assets,
                     can_create_inspections,
                     can_manage_work_orders,
-                    can_export_data
+                    can_export_data,
+                    can_manage_permits,
+                    can_review_permits,
+                    can_manage_permit_config,
+                    can_process_payments,
+                    can_view_audit_logs
                 )
-                VALUES (%s, %s, %s, false, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, false, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id;
                 """,
                 (
@@ -159,6 +169,11 @@ def create_role(
                     bool_cols["can_create_inspections"],
                     bool_cols["can_manage_work_orders"],
                     bool_cols["can_export_data"],
+                    bool_cols["can_manage_permits"],
+                    bool_cols["can_review_permits"],
+                    bool_cols["can_manage_permit_config"],
+                    bool_cols["can_process_payments"],
+                    bool_cols["can_view_audit_logs"],
                 ),
             )
             inserted = cur.fetchone()

@@ -4,6 +4,8 @@ import {
   CalendarClock,
   Database,
   ExternalLink,
+  FileCog,
+  History,
   Layers,
   Lock,
   RotateCcw,
@@ -11,7 +13,13 @@ import {
   Users,
 } from "lucide-react";
 
-export type AdminSection = "asset-types" | "automation" | "users" | "roles";
+export type AdminSection =
+  | "asset-types"
+  | "automation"
+  | "permitting-config"
+  | "audit-log"
+  | "users"
+  | "roles";
 
 interface AdminLayoutProps {
   activeSection: AdminSection;
@@ -23,6 +31,8 @@ interface AdminLayoutProps {
   };
   permissions: {
     canManageAssetTypes: boolean;
+    canManagePermitConfig: boolean;
+    canViewAuditLogs: boolean;
     canManageUsers: boolean;
     canManageRoles: boolean;
   };
@@ -73,6 +83,22 @@ export function AdminLayout({
       icon: CalendarClock,
       visible: true,
       readOnly: !permissions.canManageAssetTypes,
+    },
+    {
+      id: "permitting-config",
+      label: "Permitting Config",
+      description: "Types, workflows & fees",
+      icon: FileCog,
+      visible: true,
+      readOnly: !permissions.canManagePermitConfig,
+    },
+    {
+      id: "audit-log",
+      label: "Audit Log",
+      description: "Cross-module change history",
+      icon: History,
+      visible: permissions.canViewAuditLogs,
+      readOnly: true,
     },
     {
       id: "users",

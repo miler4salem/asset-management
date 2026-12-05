@@ -31,6 +31,11 @@ PERMISSION_COLUMN_MAP: dict[str, str] = {
     "inspections:create": "can_create_inspections",
     "work_orders:manage": "can_manage_work_orders",
     "data:export": "can_export_data",
+    "permits:manage": "can_manage_permits",
+    "permits:review": "can_review_permits",
+    "permits:config": "can_manage_permit_config",
+    "permits:payments": "can_process_payments",
+    "audit:view": "can_view_audit_logs",
 }
 
 
@@ -528,6 +533,11 @@ class RoleOut(BaseModel):
     can_create_inspections: bool = False
     can_manage_work_orders: bool = False
     can_export_data: bool = False
+    can_manage_permits: bool = False
+    can_review_permits: bool = False
+    can_manage_permit_config: bool = False
+    can_process_payments: bool = False
+    can_view_audit_logs: bool = False
     permissions: list[str] = Field(default_factory=list)
     user_count: int = 0
     created_at: datetime
@@ -558,6 +568,11 @@ class RoleCreate(BaseModel):
     can_create_inspections: bool = False
     can_manage_work_orders: bool = False
     can_export_data: bool = False
+    can_manage_permits: bool = False
+    can_review_permits: bool = False
+    can_manage_permit_config: bool = False
+    can_process_payments: bool = False
+    can_view_audit_logs: bool = False
 
     @field_validator("code")
     @classmethod
@@ -587,6 +602,11 @@ class RoleUpdate(BaseModel):
     can_create_inspections: bool | None = None
     can_manage_work_orders: bool | None = None
     can_export_data: bool | None = None
+    can_manage_permits: bool | None = None
+    can_review_permits: bool | None = None
+    can_manage_permit_config: bool | None = None
+    can_process_payments: bool | None = None
+    can_view_audit_logs: bool | None = None
 
     @field_validator("code")
     @classmethod
