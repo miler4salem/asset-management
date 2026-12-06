@@ -126,6 +126,7 @@ export async function fetchAuditLogs(
   if (filters.table_name) params.set("table_name", filters.table_name);
   if (filters.record_id) params.set("record_id", filters.record_id);
   if (filters.action) params.set("action", filters.action);
+  if (filters.current_domain_only) params.set("current_domain_only", "true");
   if (filters.search?.trim()) params.set("search", filters.search.trim());
   if (filters.limit !== undefined) params.set("limit", String(filters.limit));
   if (filters.offset !== undefined) params.set("offset", String(filters.offset));
@@ -423,9 +424,16 @@ export async function fetchPermitsList(
   filters: PermitListParams = {},
 ): Promise<{ items: PermitSummary[]; total: number; limit: number; offset: number }> {
   const params = new URLSearchParams();
+  if (filters.saved_search_id) {
+    params.set("saved_search_id", filters.saved_search_id);
+  }
   if (filters.status) params.set("status", filters.status);
+  if (filters.statuses) params.set("statuses", filters.statuses);
   if (filters.permit_subtype_id) params.set("permit_subtype_id", filters.permit_subtype_id);
   if (filters.asset_id) params.set("asset_id", filters.asset_id);
+  if (filters.unpaid_required !== undefined) {
+    params.set("unpaid_required", String(filters.unpaid_required));
+  }
   if (filters.search?.trim()) params.set("search", filters.search.trim());
   if (filters.limit !== undefined) params.set("limit", String(filters.limit));
   if (filters.offset !== undefined) params.set("offset", String(filters.offset));

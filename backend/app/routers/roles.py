@@ -177,6 +177,7 @@ def create_role(
                 ),
             )
             inserted = cur.fetchone()
+        result = _fetch_role_by_id(conn, inserted["id"])
         conn.commit()
     except psycopg.errors.UniqueViolation as exc:
         conn.rollback()
@@ -185,7 +186,7 @@ def create_role(
             detail=f"Role code '{payload.code}' already exists",
         ) from exc
 
-    return _fetch_role_by_id(conn, inserted["id"])
+    return result
 
 
 @router.patch("/{role_id}", response_model=RoleOut)
@@ -262,6 +263,7 @@ def update_role(
                 f"UPDATE public.roles SET {', '.join(assignments)} WHERE id = %s;",
                 [*params, role_id],
             )
+        result = _fetch_role_by_id(conn, role_id)
         conn.commit()
     except psycopg.errors.UniqueViolation as exc:
         conn.rollback()
@@ -270,7 +272,7 @@ def update_role(
             detail=f"Role code '{payload.code}' already exists",
         ) from exc
 
-    return _fetch_role_by_id(conn, role_id)
+    return result
 
 
 @router.delete("/{role_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -67,6 +67,8 @@ export interface Inspection {
   asset_tag: string | null;
   asset_name: string | null;
   inspector_name: string;
+  assigned_user_id: string | null;
+  assigned_user_name: string | null;
   status: InspectionStatus;
   condition_score: number | null;
   notes: string | null;
@@ -88,6 +90,7 @@ export interface InspectionCreateInput {
   status?: InspectionStatus;
   condition_score?: number | null;
   inspector_name?: string | null;
+  assigned_user_id?: string | null;
   notes?: string | null;
   due_date?: string | null;
   inspected_at?: string | null;
@@ -98,6 +101,7 @@ export interface InspectionUpdateInput {
   status?: InspectionStatus;
   condition_score?: number | null;
   inspector_name?: string | null;
+  assigned_user_id?: string | null;
   notes?: string | null;
   due_date?: string | null;
   inspected_at?: string | null;
@@ -106,7 +110,7 @@ export interface InspectionUpdateInput {
 
 export interface WorkOrder {
   id: string;
-  asset_id: string;
+  asset_id: string | null;
   asset_tag: string | null;
   asset_name: string | null;
   asset_type_code: string | null;
@@ -114,6 +118,8 @@ export interface WorkOrder {
   inspection_id: string | null;
   schedule_id: string | null;
   schedule_name: string | null;
+  assigned_user_id: string | null;
+  assigned_user_name: string | null;
   title: string;
   description: string | null;
   priority: WorkOrderPriority;
@@ -122,23 +128,32 @@ export interface WorkOrder {
   due_date: string | null;
   is_overdue: boolean;
   completed_at: string | null;
+  site_address: string | null;
+  longitude: number | null;
+  latitude: number | null;
   created_at: string;
   updated_at: string;
 }
 
 export interface WorkOrderCreateInput {
-  asset_id: string;
+  asset_id?: string | null;
   inspection_id?: string | null;
+  assigned_user_id?: string | null;
   title: string;
   description?: string | null;
   priority: WorkOrderPriority;
   status?: WorkOrderStatus;
   estimated_cost?: number | null;
   due_date?: string | null;
+  site_address?: string | null;
+  longitude?: number | null;
+  latitude?: number | null;
 }
 
 export interface WorkOrderUpdateInput {
+  asset_id?: string | null;
   inspection_id?: string | null;
+  assigned_user_id?: string | null;
   title?: string;
   description?: string | null;
   priority?: WorkOrderPriority;
@@ -146,6 +161,9 @@ export interface WorkOrderUpdateInput {
   estimated_cost?: number | null;
   due_date?: string | null;
   completed_at?: string | null;
+  site_address?: string | null;
+  longitude?: number | null;
+  latitude?: number | null;
 }
 
 export interface AssetDetail {
@@ -229,6 +247,14 @@ export interface AssetFilterParams {
   search?: string;
 }
 
+export interface AssetLookupItem {
+  id: string;
+  asset_tag: string;
+  name: string;
+  asset_type_code: string;
+  asset_type_label: string;
+}
+
 export interface AssetSummary {
   id: string;
   asset_tag: string;
@@ -262,9 +288,13 @@ export interface AssetListParams extends AssetFilterParams {
 }
 
 export interface InspectionListParams {
+  saved_search_id?: string;
   asset_id?: string;
   status?: InspectionStatus;
+  statuses?: string;
   result_code_id?: string;
+  overdue?: boolean;
+  assigned_to?: string;
   min_score?: number;
   max_score?: number;
   inspector?: string;
@@ -274,16 +304,22 @@ export interface InspectionListParams {
 }
 
 export interface WorkOrderListParams {
+  saved_search_id?: string;
   status?: WorkOrderStatus;
+  statuses?: string;
   priority?: WorkOrderPriority;
+  priorities?: string;
   asset_id?: string;
+  has_asset?: boolean;
+  assigned_to?: string;
   overdue?: boolean;
   search?: string;
   limit?: number;
   offset?: number;
 }
 
-export type OfficeSection = "assets" | "inspections" | "work-orders";
+export type OperationsSection = "assets" | "inspections" | "work-orders";
+export type OfficeSection = OperationsSection;
 
 export interface OfficeNavigationTarget {
   section: OfficeSection;

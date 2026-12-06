@@ -37,10 +37,11 @@ type ConditionBucket = "all" | "poor" | "fair" | "good";
 
 const PAGE_SIZE = 20;
 
-interface OfficeAssetsPanelProps {
+interface OperationsAssetsPanelProps {
   assetTypes: AssetType[];
   currentUser: AuthUser;
   scopedAssetId: string | null;
+  initialSearch?: string;
   refreshKey: number;
   onSelectScopedAsset: (assetId: string | null, assetLabel?: string) => void;
   onLocateOnMap: (assetId: string) => void;
@@ -56,10 +57,11 @@ interface OfficeAssetsPanelProps {
   onNotify: (kind: "success" | "error", text: string) => void;
 }
 
-export function OfficeAssetsPanel({
+export function OperationsAssetsPanel({
   assetTypes,
   currentUser,
   scopedAssetId,
+  initialSearch = "",
   refreshKey,
   onSelectScopedAsset,
   onLocateOnMap,
@@ -67,7 +69,7 @@ export function OfficeAssetsPanel({
   onJumpToWorkOrders,
   onMutated,
   onNotify,
-}: OfficeAssetsPanelProps) {
+}: OperationsAssetsPanelProps) {
   const canWriteAssets = currentUser.permissions.includes("assets:write");
   const canCreateInspections =
     currentUser.permissions.includes("inspections:create");
@@ -75,8 +77,8 @@ export function OfficeAssetsPanel({
     currentUser.permissions.includes("work_orders:manage");
   const canExportData = currentUser.permissions.includes("data:export");
 
-  const [searchInput, setSearchInput] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [searchInput, setSearchInput] = useState(initialSearch);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialSearch.trim());
   const [selectedTypeCode, setSelectedTypeCode] = useState<string>("all");
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
   const [conditionBucket, setConditionBucket] =
@@ -94,6 +96,12 @@ export function OfficeAssetsPanel({
 
   const listReqIdRef = useRef(0);
   const detailReqIdRef = useRef(0);
+
+  useEffect(() => {
+    setSearchInput(initialSearch);
+    setDebouncedSearch(initialSearch.trim());
+    setOffset(0);
+  }, [initialSearch]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -263,7 +271,6 @@ export function OfficeAssetsPanel({
 
   return (
     <div className="space-y-4">
-      {/* Focused Asset Record Card (when selected or linked from Map View) */}
       {(focusedAsset || loadingFocused) && (
         <section className="rounded-xl border border-sky-200 bg-white p-5 shadow-sm">
           {loadingFocused && !focusedAsset ? (
@@ -425,7 +432,6 @@ export function OfficeAssetsPanel({
         </section>
       )}
 
-      {/* Searchable Assets Directory Table */}
       <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 px-6 py-5">
           <div>
@@ -534,7 +540,7 @@ export function OfficeAssetsPanel({
           </div>
         ) : items.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">
-            No matching assets found.
+            No matching assets found in this department.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -564,7 +570,7 @@ export function OfficeAssetsPanel({
                         <button
                           type="button"
                           onClick={() => onSelectScopedAsset(asset.id, label)}
-                          className="text-left group"
+                          className="group text-left"
                         >
                           <div className="font-mono text-xs font-semibold text-sky-700 group-hover:underline">
                             {asset.asset_tag}
@@ -667,7 +673,6 @@ export function OfficeAssetsPanel({
           </div>
         )}
 
-        {/* Pagination Footer */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-6 py-3 text-xs text-slate-600">
           <div>
             Showing <span className="font-semibold">{startRow}</span>–

@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { X } from "lucide-react";
-import type { AssetSummary } from "../../types/gis";
+import type { AssetLookupItem } from "../../types/gis";
 import type {
   PermitCreateInput,
   PermitDetail,
@@ -17,7 +17,7 @@ interface PermitFormModalProps {
   mode: "create" | "edit";
   initialPermit?: PermitDetail | null;
   subtypes: PermitSubtype[];
-  assets: AssetSummary[];
+  assets: AssetLookupItem[];
   onClose: () => void;
   onSave: (input: PermitCreateInput | PermitUpdateInput) => Promise<void>;
 }

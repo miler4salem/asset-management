@@ -130,6 +130,7 @@ def create_asset_type(
                 ),
             )
             inserted = cur.fetchone()
+        result = _fetch_asset_type_by_id(conn, inserted["id"])
         conn.commit()
     except psycopg.errors.UniqueViolation as exc:
         conn.rollback()
@@ -138,7 +139,7 @@ def create_asset_type(
             detail=f"Asset type code '{payload.code}' already exists",
         ) from exc
 
-    return _fetch_asset_type_by_id(conn, inserted["id"])
+    return result
 
 
 @router.patch("/{type_id}", response_model=AssetTypeOut)
@@ -202,6 +203,7 @@ def update_asset_type(
                 f"UPDATE gis.asset_types SET {', '.join(assignments)} WHERE id = %s;",
                 [*params, type_id],
             )
+        result = _fetch_asset_type_by_id(conn, type_id)
         conn.commit()
     except psycopg.errors.UniqueViolation as exc:
         conn.rollback()
@@ -210,7 +212,7 @@ def update_asset_type(
             detail=f"Asset type code '{payload.code}' already exists",
         ) from exc
 
-    return _fetch_asset_type_by_id(conn, type_id)
+    return result
 
 
 @router.delete("/{type_id}", status_code=status.HTTP_204_NO_CONTENT)

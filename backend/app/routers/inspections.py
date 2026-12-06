@@ -16,6 +16,10 @@ from app.schemas import (
     InspectionStatusLiteral,
     InspectionUpdate,
 )
+from app.services.saved_search_filters import (
+    build_entity_filter_clauses,
+    load_saved_search_filter,
+)
 
 router = APIRouter(tags=["Inspections"])
 
@@ -26,6 +30,8 @@ _INSPECTION_SELECT = """
         a.asset_tag,
         a.name AS asset_name,
         i.inspector_name,
+        i.assigned_user_id,
+        au.full_name AS assigned_user_name,
         i.status,
         i.condition_score,
         i.notes,
@@ -47,6 +53,8 @@ _INSPECTION_SELECT = """
         ON rc.id = i.result_code_id
     LEFT JOIN public.maintenance_schedules AS ms
         ON ms.id = i.schedule_id
+    LEFT JOIN public.users AS au
+        ON au.id = i.assigned_user_id
 """
 
 
@@ -187,12 +195,24 @@ def _create_inspection(
                     cur, payload.result_code_id
                 )
 
+            if payload.assigned_user_id is not None:
+                cur.execute(
+                    "SELECT 1 FROM public.users WHERE id = %s;",
+                    (payload.assigned_user_id,),
+                )
+                if cur.fetchone() is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Assigned user not found",
+                    )
+
             if payload.status == "completed":
                 cur.execute(
                     """
                     INSERT INTO public.inspections (
                         asset_id,
                         inspector_name,
+                        assigned_user_id,
                         status,
                         condition_score,
                         notes,
@@ -200,12 +220,13 @@ def _create_inspection(
                         inspected_at,
                         result_code_id
                     )
-                    VALUES (%s, %s, 'completed', %s, %s, %s, COALESCE(%s, now()), %s)
+                    VALUES (%s, %s, %s, 'completed', %s, %s, %s, COALESCE(%s, now()), %s)
                     RETURNING id;
                     """,
                     (
                         asset_id,
                         inspector_name,
+                        payload.assigned_user_id,
                         payload.condition_score,
                         payload.notes,
                         payload.due_date,
@@ -219,6 +240,7 @@ def _create_inspection(
                     INSERT INTO public.inspections (
                         asset_id,
                         inspector_name,
+                        assigned_user_id,
                         status,
                         condition_score,
                         notes,
@@ -226,12 +248,13 @@ def _create_inspection(
                         inspected_at,
                         result_code_id
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING id;
                     """,
                     (
                         asset_id,
                         inspector_name,
+                        payload.assigned_user_id,
                         payload.status,
                         payload.condition_score,
                         payload.notes,
@@ -246,25 +269,29 @@ def _create_inspection(
                 auto_created = _maybe_auto_create_followup(
                     cur, asset_id, inserted_id, result_code_row
                 )
+        out = _fetch_inspection_by_id(conn, inserted_id)
         conn.commit()
     except HTTPException:
         conn.rollback()
         raise
 
-    out = _fetch_inspection_by_id(conn, inserted_id)
     out.auto_created_inspection = auto_created
     return out
 
 
 @router.get("/api/inspections", response_model=InspectionListOut)
 def list_inspections(
+    saved_search_id: UUID | None = Query(None, description="Apply a saved search filter"),
     asset_id: UUID | None = Query(None, description="Filter by asset UUID"),
     status_filter: InspectionStatusLiteral | None = Query(
         None, alias="status", description="scheduled, completed, cancelled"
     ),
+    statuses: str | None = Query(None, description="Comma-separated inspection statuses"),
     result_code_id: UUID | None = Query(
         None, description="Filter by inspection result code UUID"
     ),
+    overdue: bool | None = Query(None, description="Filter to overdue scheduled inspections"),
+    assigned_to: str | None = Query(None, description="'me', 'unassigned', or user UUID"),
     min_score: int | None = Query(None, ge=1, le=5),
     max_score: int | None = Query(None, ge=1, le=5),
     inspector: str | None = Query(
@@ -275,12 +302,21 @@ def list_inspections(
     ),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
-    _current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user),
     conn: psycopg.Connection = Depends(get_db),
 ) -> InspectionListOut:
     """Return a paginated, filterable inspection log joined with asset and rule metadata."""
     clauses: list[str] = []
     params: list[Any] = []
+
+    with conn.cursor() as cur:
+        if saved_search_id is not None:
+            cfg = load_saved_search_filter(cur, saved_search_id, "inspections")
+            ss_clauses, ss_params = build_entity_filter_clauses(
+                "inspections", cfg, current_user.id
+            )
+            clauses.extend(ss_clauses)
+            params.extend(ss_params)
 
     if asset_id is not None:
         clauses.append("i.asset_id = %s")
@@ -289,10 +325,42 @@ def list_inspections(
     if status_filter is not None:
         clauses.append("i.status = %s")
         params.append(status_filter)
+    elif statuses and statuses.strip():
+        allowed = {"scheduled", "completed", "cancelled"}
+        parsed = [s.strip() for s in statuses.split(",") if s.strip() in allowed]
+        if parsed:
+            clauses.append("i.status = ANY(%s)")
+            params.append(parsed)
 
     if result_code_id is not None:
         clauses.append("i.result_code_id = %s")
         params.append(result_code_id)
+
+    if overdue is True:
+        clauses.append(
+            "i.status = 'scheduled' AND i.due_date IS NOT NULL AND i.due_date < CURRENT_DATE"
+        )
+    elif overdue is False:
+        clauses.append(
+            "NOT (i.status = 'scheduled' AND i.due_date IS NOT NULL AND i.due_date < CURRENT_DATE)"
+        )
+
+    if assigned_to and assigned_to.strip():
+        cleaned_assigned = assigned_to.strip()
+        if cleaned_assigned == "me":
+            clauses.append("i.assigned_user_id = %s")
+            params.append(current_user.id)
+        elif cleaned_assigned == "unassigned":
+            clauses.append("i.assigned_user_id IS NULL")
+        else:
+            try:
+                clauses.append("i.assigned_user_id = %s")
+                params.append(UUID(cleaned_assigned))
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Invalid assigned_to value",
+                ) from exc
 
     if min_score is not None:
         clauses.append("i.condition_score >= %s")
@@ -497,6 +565,21 @@ def update_inspection(
         assignments.append("result_code_id = %s")
         params.append(payload.result_code_id)
 
+    if "assigned_user_id" in payload.model_fields_set:
+        if payload.assigned_user_id is not None:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT 1 FROM public.users WHERE id = %s;",
+                    (payload.assigned_user_id,),
+                )
+                if cur.fetchone() is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Assigned user not found",
+                    )
+        assignments.append("assigned_user_id = %s")
+        params.append(payload.assigned_user_id)
+
     if not assignments:
         return existing
 
@@ -518,12 +601,12 @@ def update_inspection(
                 auto_created = _maybe_auto_create_followup(
                     cur, existing.asset_id, inspection_id, result_code_row
                 )
+        out = _fetch_inspection_by_id(conn, inspection_id)
         conn.commit()
     except HTTPException:
         conn.rollback()
         raise
 
-    out = _fetch_inspection_by_id(conn, inspection_id)
     out.auto_created_inspection = auto_created
     return out
 

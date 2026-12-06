@@ -1,4 +1,5 @@
 import {
+  Building2,
   ClipboardList,
   FileCheck2,
   LogOut,
@@ -8,17 +9,18 @@ import {
   Settings2,
   Sun,
 } from "lucide-react";
+import { NavLink } from "react-router-dom";
 import type { ApiHealthState, AuthUser } from "../types/admin";
 import { ApiHealthPill } from "./ApiHealthPill";
 
-export type TopView = "admin" | "office" | "permits" | "map";
+export type TopView = "map" | "operations" | "permits" | "admin";
 
 interface AppHeaderProps {
-  activeView: TopView;
-  onChangeView: (view: TopView) => void;
   health: ApiHealthState;
   onRetryHealth: () => void;
   currentUser: AuthUser;
+  activeDomainId: string | null;
+  onSwitchDomain: (domainId: string) => void;
   onSignOut: () => void;
   theme: "dark" | "light";
   onToggleTheme: () => void;
@@ -26,21 +28,27 @@ interface AppHeaderProps {
 
 const NAV_ITEMS: Array<{
   id: TopView;
+  to: string;
   label: string;
   icon: typeof Settings2;
 }> = [
-  { id: "admin", label: "Admin", icon: Settings2 },
-  { id: "office", label: "Office", icon: ClipboardList },
-  { id: "permits", label: "Permits", icon: FileCheck2 },
-  { id: "map", label: "Map", icon: MapIcon },
+  { id: "map", to: "/map", label: "Map", icon: MapIcon },
+  {
+    id: "operations",
+    to: "/operations",
+    label: "Operations",
+    icon: ClipboardList,
+  },
+  { id: "permits", to: "/permits", label: "Permits", icon: FileCheck2 },
+  { id: "admin", to: "/admin", label: "Admin", icon: Settings2 },
 ];
 
 export function AppHeader({
-  activeView,
-  onChangeView,
   health,
   onRetryHealth,
   currentUser,
+  activeDomainId,
+  onSwitchDomain,
   onSignOut,
   theme,
   onToggleTheme,
@@ -49,6 +57,8 @@ export function AppHeader({
     currentUser.roles.length > 0
       ? currentUser.roles.map((r) => r.name).join(", ")
       : "No Role";
+
+  const domains = currentUser.domains ?? [];
 
   return (
     <header className="sticky top-0 z-30 border-b border-[var(--ui-border)] bg-[var(--ui-surface)]">
@@ -65,26 +75,49 @@ export function AppHeader({
         <nav aria-label="Primary navigation" className="flex items-center gap-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
-            const active = activeView === item.id;
             return (
-              <button
+              <NavLink
                 key={item.id}
-                type="button"
-                onClick={() => onChangeView(item.id)}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition ${
-                  active
-                    ? "bg-[var(--ui-accent-soft)] text-[var(--ui-accent-text)]"
-                    : "text-[var(--ui-ink-secondary)] hover:bg-[var(--ui-surface-hover)] hover:text-[var(--ui-ink)]"
-                }`}
+                to={item.to}
+                className={({ isActive }) =>
+                  `inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition ${
+                    isActive
+                      ? "bg-[var(--ui-accent-soft)] text-[var(--ui-accent-text)]"
+                      : "text-[var(--ui-ink-secondary)] hover:bg-[var(--ui-surface-hover)] hover:text-[var(--ui-ink)]"
+                  }`
+                }
               >
                 <Icon className="h-4 w-4" />
                 {item.label}
-              </button>
+              </NavLink>
             );
           })}
         </nav>
 
         <div className="flex items-center gap-2">
+          {domains.length > 0 && (
+            <div className="flex items-center gap-1.5 rounded-md border border-[var(--ui-border)] bg-[var(--ui-surface-sunken)] px-2 py-1">
+              <Building2 className="h-3.5 w-3.5 text-[var(--ui-accent-text)]" />
+              <select
+                aria-label="Active department"
+                value={activeDomainId ?? domains[0].id}
+                onChange={(e) => onSwitchDomain(e.target.value)}
+                disabled={domains.length <= 1}
+                className="bg-transparent text-xs font-medium text-[var(--ui-ink)] focus:outline-none"
+              >
+                {domains.map((dom) => (
+                  <option
+                    key={dom.id}
+                    value={dom.id}
+                    className="bg-[var(--ui-surface)] text-[var(--ui-ink)]"
+                  >
+                    {dom.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <ApiHealthPill health={health} onRetry={onRetryHealth} compact />
 
           <button

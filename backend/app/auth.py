@@ -9,12 +9,12 @@ from typing import Any
 from uuid import UUID
 
 import psycopg
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import get_jwt_expire_minutes, get_jwt_secret
 from app.db import get_db
-from app.schemas import AuthUserOut, booleans_to_permissions
+from app.schemas import AuthUserOut, UserDomainOut, booleans_to_permissions
 
 PBKDF2_ALGORITHM = "pbkdf2_sha256"
 PBKDF2_ITERATIONS = 200_000
@@ -164,8 +164,23 @@ def decode_access_token(token: str) -> dict[str, Any]:
     return payload
 
 
+def fetch_active_domains(conn: psycopg.Connection) -> list[UserDomainOut]:
+    """Return all active departments ordered by name."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, code, name, false AS is_default
+            FROM public.domains
+            WHERE is_active = true
+            ORDER BY name ASC;
+            """
+        )
+        rows = cur.fetchall()
+    return [UserDomainOut.model_validate(row) for row in rows]
+
+
 def fetch_auth_user(conn: psycopg.Connection, user_id: UUID) -> CurrentUser | None:
-    """Load an active or inactive user with aggregated roles and effective permissions."""
+    """Load an active or inactive user with aggregated roles, permissions, and domains."""
     query = """
         SELECT
             u.id,
@@ -207,14 +222,34 @@ def fetch_auth_user(conn: psycopg.Connection, user_id: UUID) -> CurrentUser | No
         WHERE u.id = %s
         GROUP BY u.id;
     """
+    domains_query = """
+        SELECT
+            d.id,
+            d.code,
+            d.name,
+            ud.is_default
+        FROM public.user_domains AS ud
+        JOIN public.domains AS d
+            ON d.id = ud.domain_id
+        WHERE ud.user_id = %s
+          AND d.is_active = true
+        ORDER BY ud.is_default DESC, d.name ASC;
+    """
     with conn.cursor() as cur:
         cur.execute(query, (user_id,))
         row = cur.fetchone()
+        if row is None:
+            return None
 
-    if row is None:
-        return None
+        cur.execute(domains_query, (user_id,))
+        domain_rows = cur.fetchall()
 
-    return CurrentUser(
+    domains = [UserDomainOut.model_validate(d) for d in domain_rows]
+    default_domain = next((d for d in domains if d.is_default), None) or (
+        domains[0] if domains else None
+    )
+
+    user = CurrentUser(
         id=row["id"],
         email=row["email"],
         full_name=row["full_name"],
@@ -222,23 +257,94 @@ def fetch_auth_user(conn: psycopg.Connection, user_id: UUID) -> CurrentUser | No
         role_ids=row["role_ids"],
         roles=row["roles"],
         permissions=booleans_to_permissions(row),
+        domains=domains,
+        default_domain_id=default_domain.id if default_domain else None,
+        active_domain_id=default_domain.id if default_domain else None,
+        active_domain=default_domain,
     )
 
+    # Admins without explicit user_domains rows still see active departments
+    if user.is_admin and not user.domains:
+        all_domains = fetch_active_domains(conn)
+        if all_domains:
+            user.domains = all_domains
+            user.default_domain_id = all_domains[0].id
+            user.active_domain_id = all_domains[0].id
+            user.active_domain = all_domains[0]
 
-def set_audit_actor(conn: psycopg.Connection, user_id: UUID) -> None:
-    """Bind `app.current_user_id` transaction-locally for Neon pooler safety."""
+    return user
+
+
+def apply_db_context(
+    conn: psycopg.Connection,
+    user_id: UUID,
+    domain_id: UUID | None,
+) -> None:
+    """Bind `app.current_user_id` and `app.current_domain_id` transaction-locally for RLS & audit."""
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT set_config('app.current_user_id', %s, true);",
-            (str(user_id),),
+            """
+            SELECT
+                set_config('app.current_user_id', %s, true),
+                set_config('app.current_domain_id', %s, true);
+            """,
+            (str(user_id), str(domain_id) if domain_id is not None else ""),
         )
+
+
+def _resolve_active_domain(
+    conn: psycopg.Connection,
+    user: CurrentUser,
+    requested_domain_header: str | None,
+) -> UserDomainOut | None:
+    if requested_domain_header and requested_domain_header.strip():
+        try:
+            requested_id = UUID(requested_domain_header.strip())
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid X-Domain-Id header (must be a UUID)",
+            ) from exc
+
+        for dom in user.domains:
+            if dom.id == requested_id:
+                return dom
+
+        if user.is_admin:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, code, name, false AS is_default
+                    FROM public.domains
+                    WHERE id = %s AND is_active = true;
+                    """,
+                    (requested_id,),
+                )
+                row = cur.fetchone()
+            if row is not None:
+                return UserDomainOut.model_validate(row)
+
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to the requested department domain",
+        )
+
+    if user.active_domain is not None:
+        return user.active_domain
+
+    if user.is_admin:
+        all_domains = fetch_active_domains(conn)
+        return all_domains[0] if all_domains else None
+
+    return None
 
 
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    x_domain_id: str | None = Header(default=None, alias="X-Domain-Id"),
     conn: psycopg.Connection = Depends(get_db),
 ) -> CurrentUser:
-    """Require a valid Bearer JWT and return the active user's live RBAC profile."""
+    """Require a valid Bearer JWT, verify domain access, and bind transaction-local RLS context."""
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise _unauthorized("Authentication required")
 
@@ -247,7 +353,12 @@ def get_current_user(
     user = fetch_auth_user(conn, user_id)
     if user is None or not user.is_active:
         raise _unauthorized("User account is inactive or no longer exists")
-    set_audit_actor(conn, user.id)
+
+    active_domain = _resolve_active_domain(conn, user, x_domain_id)
+    user.active_domain = active_domain
+    user.active_domain_id = active_domain.id if active_domain else None
+
+    apply_db_context(conn, user.id, user.active_domain_id)
     return user
 
 

@@ -23,11 +23,14 @@ MAX_PERMITS = 500
 MAX_PERMIT_TASKS = 2000
 MAX_PERMIT_FEES = 2000
 MAX_PERMIT_PAYMENTS = 2000
+MAX_DOMAINS = 25
+MAX_SAVED_SEARCHES = 200
 
 MAX_FIELD_SCHEMA_ITEMS = 25
 MAX_ATTRIBUTES_KEYS = 40
 MAX_FIELD_SCHEMA_BYTES = 8192
 MAX_ATTRIBUTES_BYTES = 8192
+MAX_FILTER_CONFIG_BYTES = 4096
 
 _ALLOWED_COUNT_QUERIES: dict[str, str] = {
     "asset_types": "SELECT COUNT(*)::int AS cnt FROM gis.asset_types;",
@@ -49,7 +52,28 @@ _ALLOWED_COUNT_QUERIES: dict[str, str] = {
     "permit_tasks": "SELECT COUNT(*)::int AS cnt FROM permitting.permit_tasks;",
     "permit_fees": "SELECT COUNT(*)::int AS cnt FROM permitting.permit_fees;",
     "permit_payments": "SELECT COUNT(*)::int AS cnt FROM permitting.permit_payments;",
+    "domains": "SELECT COUNT(*)::int AS cnt FROM public.domains;",
+    "saved_searches": "SELECT COUNT(*)::int AS cnt FROM public.saved_searches;",
 }
+
+
+def get_global_row_count(cur: psycopg.Cursor[Any], resource_key: str) -> int:
+    """Return global table row count bypassing RLS via SECURITY DEFINER when installed."""
+    if resource_key not in _ALLOWED_COUNT_QUERIES:
+        raise ValueError(f"Unsupported resource key for row limit: {resource_key}")
+
+    try:
+        with cur.connection.transaction():
+            cur.execute(
+                "SELECT public.get_global_table_row_count(%s) AS cnt;",
+                (resource_key,),
+            )
+            row = cur.fetchone()
+        return int(row["cnt"]) if row else 0
+    except psycopg.errors.UndefinedFunction:
+        cur.execute(_ALLOWED_COUNT_QUERIES[resource_key])
+        row = cur.fetchone()
+        return int(row["cnt"]) if row else 0
 
 
 def enforce_row_limit(
@@ -59,13 +83,7 @@ def enforce_row_limit(
     resource_label: str,
 ) -> None:
     """Abort inserts with 409 Conflict once a table reaches its free-tier ceiling."""
-    query = _ALLOWED_COUNT_QUERIES.get(resource_key)
-    if query is None:
-        raise ValueError(f"Unsupported resource key for row limit: {resource_key}")
-
-    cur.execute(query)
-    row = cur.fetchone()
-    count = int(row["cnt"]) if row else 0
+    count = get_global_row_count(cur, resource_key)
     if count >= max_rows:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

@@ -4,6 +4,7 @@ import type {
   AssetFeatureCollection,
   AssetFilterParams,
   AssetListParams,
+  AssetLookupItem,
   AssetStatus,
   AssetSummary,
   AssetUpdateInput,
@@ -50,6 +51,18 @@ function buildAssetSearchParams(
 function buildAssetQueryString(filters: AssetListParams = {}): string {
   const qs = buildAssetSearchParams(filters).toString();
   return qs ? `?${qs}` : "";
+}
+
+export async function fetchAssetsLookup(
+  search?: string,
+  limit = 250,
+): Promise<AssetLookupItem[]> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (search?.trim()) params.set("search", search.trim());
+  return apiRequest<AssetLookupItem[]>(
+    `/api/assets/lookup?${params.toString()}`,
+    { timeoutMs: 20000 },
+  );
 }
 
 export async function fetchAssetsList(
@@ -127,11 +140,19 @@ export async function fetchInspections(
   filters: InspectionListParams = {},
 ): Promise<PaginatedList<Inspection>> {
   const params = new URLSearchParams();
+  if (filters.saved_search_id) {
+    params.set("saved_search_id", filters.saved_search_id);
+  }
   if (filters.asset_id) params.set("asset_id", filters.asset_id);
   if (filters.status) params.set("status", filters.status);
+  if (filters.statuses) params.set("statuses", filters.statuses);
   if (filters.result_code_id) {
     params.set("result_code_id", filters.result_code_id);
   }
+  if (filters.overdue !== undefined) {
+    params.set("overdue", String(filters.overdue));
+  }
+  if (filters.assigned_to) params.set("assigned_to", filters.assigned_to);
   if (filters.min_score !== undefined) {
     params.set("min_score", String(filters.min_score));
   }
@@ -289,9 +310,18 @@ export async function fetchWorkOrders(
   filters: WorkOrderListParams = {},
 ): Promise<PaginatedList<WorkOrder>> {
   const params = new URLSearchParams();
+  if (filters.saved_search_id) {
+    params.set("saved_search_id", filters.saved_search_id);
+  }
   if (filters.status) params.set("status", filters.status);
+  if (filters.statuses) params.set("statuses", filters.statuses);
   if (filters.priority) params.set("priority", filters.priority);
+  if (filters.priorities) params.set("priorities", filters.priorities);
   if (filters.asset_id) params.set("asset_id", filters.asset_id);
+  if (filters.has_asset !== undefined) {
+    params.set("has_asset", String(filters.has_asset));
+  }
+  if (filters.assigned_to) params.set("assigned_to", filters.assigned_to);
   if (filters.overdue !== undefined) {
     params.set("overdue", String(filters.overdue));
   }

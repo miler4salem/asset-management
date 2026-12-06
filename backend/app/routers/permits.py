@@ -37,6 +37,10 @@ from app.permitting_schemas import (
     PermitTaskUpdate,
     PermitUpdate,
 )
+from app.services.saved_search_filters import (
+    build_entity_filter_clauses,
+    load_saved_search_filter,
+)
 
 router = APIRouter(prefix="/api/permits", tags=["Permits"])
 
@@ -72,6 +76,8 @@ _PERMIT_SUMMARY_SELECT = """
         p.closed_at,
         p.created_by,
         COALESCE(vb.total_assessed, 0)::float AS total_assessed,
+        COALESCE(vb.total_waived, 0)::float AS total_waived,
+        COALESCE(vb.required_assessed, 0)::float AS required_assessed,
         COALESCE(vb.total_paid, 0)::float AS total_paid,
         COALESCE(vb.balance_due, 0)::float AS balance_due,
         COALESCE(vb.unpaid_required_count, 0)::int AS unpaid_required_count,
@@ -123,6 +129,16 @@ def _ensure_asset_exists(conn: psycopg.Connection, asset_id: UUID) -> None:
             )
 
 
+def _ensure_permit_exists(conn: psycopg.Connection, permit_id: UUID) -> None:
+    with conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM permitting.permits WHERE id = %s;", (permit_id,))
+        if cur.fetchone() is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Permit not found",
+            )
+
+
 def _fetch_permit_detail(conn: psycopg.Connection, permit_id: UUID) -> PermitDetailOut:
     with conn.cursor() as cur:
         cur.execute(_PERMIT_SUMMARY_SELECT + " WHERE p.id = %s;", (permit_id,))
@@ -133,29 +149,14 @@ def _fetch_permit_detail(conn: psycopg.Connection, permit_id: UUID) -> PermitDet
                 detail="Permit not found",
             )
 
-        cur.execute(
-            """
-            SELECT
-                permit_id,
-                total_assessed::float AS total_assessed,
-                total_waived::float AS total_waived,
-                required_assessed::float AS required_assessed,
-                total_paid::float AS total_paid,
-                balance_due::float AS balance_due,
-                unpaid_required_count
-            FROM permitting.v_permit_balances
-            WHERE permit_id = %s;
-            """,
-            (permit_id,),
-        )
-        balance_row = cur.fetchone() or {
+        balance_row = {
             "permit_id": permit_id,
-            "total_assessed": 0.0,
-            "total_waived": 0.0,
-            "required_assessed": 0.0,
-            "total_paid": 0.0,
-            "balance_due": 0.0,
-            "unpaid_required_count": 0,
+            "total_assessed": row["total_assessed"],
+            "total_waived": row["total_waived"],
+            "required_assessed": row["required_assessed"],
+            "total_paid": row["total_paid"],
+            "balance_due": row["balance_due"],
+            "unpaid_required_count": row["unpaid_required_count"],
         }
 
         cur.execute(
@@ -377,27 +378,65 @@ def get_permits_geojson(
 
 @router.get("", response_model=PermitListOut)
 def list_permits(
+    saved_search_id: UUID | None = Query(None, description="Apply a saved search filter"),
     status_filter: PermitStatusLiteral | None = Query(None, alias="status"),
+    statuses: str | None = Query(None, description="Comma-separated permit statuses"),
     permit_subtype_id: UUID | None = Query(None),
     asset_id: UUID | None = Query(None),
+    unpaid_required: bool | None = Query(None),
     search: str | None = Query(None, max_length=120),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
-    _current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user),
     conn: psycopg.Connection = Depends(get_db),
 ) -> PermitListOut:
     conditions: list[str] = []
     params: list[Any] = []
 
+    with conn.cursor() as cur:
+        if saved_search_id is not None:
+            cfg = load_saved_search_filter(cur, saved_search_id, "permits")
+            ss_clauses, ss_params = build_entity_filter_clauses(
+                "permits", cfg, current_user.id
+            )
+            conditions.extend(ss_clauses)
+            params.extend(ss_params)
+
     if status_filter:
         conditions.append("p.status = %s")
         params.append(status_filter)
+    elif statuses and statuses.strip():
+        allowed = {
+            "draft",
+            "submitted",
+            "in_review",
+            "approved",
+            "issued",
+            "expired",
+            "closed",
+            "cancelled",
+        }
+        parsed = [s.strip() for s in statuses.split(",") if s.strip() in allowed]
+        if parsed:
+            conditions.append("p.status = ANY(%s)")
+            params.append(parsed)
     if permit_subtype_id is not None:
         conditions.append("p.permit_subtype_id = %s")
         params.append(permit_subtype_id)
     if asset_id is not None:
         conditions.append("p.asset_id = %s")
         params.append(asset_id)
+    if unpaid_required is True:
+        conditions.append(
+            """
+            EXISTS (
+                SELECT 1 FROM permitting.permit_fees pf
+                WHERE pf.permit_id = p.id
+                  AND pf.is_required = true
+                  AND pf.status = 'unpaid'
+            )
+            """
+        )
     if search and search.strip():
         pattern = f"%{search.strip()}%"
         conditions.append(
@@ -488,6 +527,7 @@ def create_permit(
                 ),
             )
             inserted = cur.fetchone()
+        result = _fetch_permit_detail(conn, inserted["id"])
         conn.commit()
     except psycopg.errors.UniqueViolation as exc:
         conn.rollback()
@@ -496,7 +536,7 @@ def create_permit(
             detail=f"Permit number '{payload.permit_number}' already exists",
         ) from exc
 
-    return _fetch_permit_detail(conn, inserted["id"])
+    return result
 
 
 @router.get("/{permit_id}", response_model=PermitDetailOut)
@@ -515,7 +555,7 @@ def update_permit(
     _current_user: CurrentUser = Depends(require_permission("permits:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> PermitDetailOut:
-    existing = _fetch_permit_detail(conn, permit_id)
+    _ensure_permit_exists(conn, permit_id)
 
     if "permit_subtype_id" in payload.model_fields_set and payload.permit_subtype_id is not None:
         _ensure_subtype_exists(conn, payload.permit_subtype_id)
@@ -546,7 +586,7 @@ def update_permit(
             params.append(val)
 
     if not assignments:
-        return existing
+        return _fetch_permit_detail(conn, permit_id)
 
     try:
         with conn.cursor() as cur:
@@ -554,6 +594,7 @@ def update_permit(
                 f"UPDATE permitting.permits SET {', '.join(assignments)} WHERE id = %s;",
                 [*params, permit_id],
             )
+        result = _fetch_permit_detail(conn, permit_id)
         conn.commit()
     except psycopg.errors.RaiseException as exc:
         conn.rollback()
@@ -570,7 +611,7 @@ def update_permit(
             detail="Permit fields failed validation checks",
         ) from exc
 
-    return _fetch_permit_detail(conn, permit_id)
+    return result
 
 
 @router.delete("/{permit_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -579,9 +620,18 @@ def delete_permit(
     _current_user: CurrentUser = Depends(require_permission("permits:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> Response:
-    _fetch_permit_detail(conn, permit_id)
     with conn.cursor() as cur:
-        cur.execute("DELETE FROM permitting.permits WHERE id = %s;", (permit_id,))
+        cur.execute(
+            "DELETE FROM permitting.permits WHERE id = %s RETURNING id;",
+            (permit_id,),
+        )
+        deleted = cur.fetchone()
+    if deleted is None:
+        conn.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Permit not found",
+        )
     conn.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -602,7 +652,7 @@ def add_permit_person(
     _current_user: CurrentUser = Depends(require_permission("permits:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> PermitDetailOut:
-    _fetch_permit_detail(conn, permit_id)
+    _ensure_permit_exists(conn, permit_id)
     try:
         with conn.cursor() as cur:
             cur.execute(
@@ -619,6 +669,7 @@ def add_permit_person(
                     payload.person_license_id,
                 ),
             )
+        result = _fetch_permit_detail(conn, permit_id)
         conn.commit()
     except psycopg.errors.UniqueViolation as exc:
         conn.rollback()
@@ -632,7 +683,7 @@ def add_permit_person(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid party or license link for this party",
         ) from exc
-    return _fetch_permit_detail(conn, permit_id)
+    return result
 
 
 @router.delete("/{permit_id}/people/{link_id}", response_model=PermitDetailOut)
@@ -642,7 +693,7 @@ def remove_permit_person(
     _current_user: CurrentUser = Depends(require_permission("permits:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> PermitDetailOut:
-    _fetch_permit_detail(conn, permit_id)
+    _ensure_permit_exists(conn, permit_id)
     with conn.cursor() as cur:
         cur.execute(
             "DELETE FROM permitting.permit_people WHERE id = %s AND permit_id = %s;",
@@ -654,8 +705,9 @@ def remove_permit_person(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Permit party link not found",
             )
+    result = _fetch_permit_detail(conn, permit_id)
     conn.commit()
-    return _fetch_permit_detail(conn, permit_id)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -673,7 +725,7 @@ def update_permit_task(
     ),
     conn: psycopg.Connection = Depends(get_db),
 ) -> PermitDetailOut:
-    _fetch_permit_detail(conn, permit_id)
+    _ensure_permit_exists(conn, permit_id)
 
     assignments: list[str] = []
     params: list[Any] = []
@@ -712,6 +764,7 @@ def update_permit_task(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Permit task not found",
                 )
+        result = _fetch_permit_detail(conn, permit_id)
         conn.commit()
     except psycopg.errors.ForeignKeyViolation as exc:
         conn.rollback()
@@ -720,7 +773,7 @@ def update_permit_task(
             detail="Assigned user not found",
         ) from exc
 
-    return _fetch_permit_detail(conn, permit_id)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -741,7 +794,7 @@ def add_permit_fee(
     ),
     conn: psycopg.Connection = Depends(get_db),
 ) -> PermitDetailOut:
-    _fetch_permit_detail(conn, permit_id)
+    _ensure_permit_exists(conn, permit_id)
     with conn.cursor() as cur:
         enforce_row_limit(cur, "permit_fees", MAX_PERMIT_FEES, "permit fees")
         cur.execute(
@@ -759,8 +812,9 @@ def add_permit_fee(
                 payload.is_required,
             ),
         )
+    result = _fetch_permit_detail(conn, permit_id)
     conn.commit()
-    return _fetch_permit_detail(conn, permit_id)
+    return result
 
 
 @router.patch("/{permit_id}/fees/{fee_id}", response_model=PermitDetailOut)
@@ -773,7 +827,7 @@ def update_permit_fee(
     ),
     conn: psycopg.Connection = Depends(get_db),
 ) -> PermitDetailOut:
-    _fetch_permit_detail(conn, permit_id)
+    _ensure_permit_exists(conn, permit_id)
     assignments: list[str] = []
     params: list[Any] = []
     for field in ("status", "description", "amount_assessed", "is_required"):
@@ -798,8 +852,9 @@ def update_permit_fee(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Permit fee not found",
             )
+    result = _fetch_permit_detail(conn, permit_id)
     conn.commit()
-    return _fetch_permit_detail(conn, permit_id)
+    return result
 
 
 @router.post(
@@ -813,7 +868,7 @@ def record_permit_payment(
     current_user: CurrentUser = Depends(require_permission("permits:payments")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> PermitDetailOut:
-    _fetch_permit_detail(conn, permit_id)
+    _ensure_permit_exists(conn, permit_id)
     with conn.cursor() as cur:
         enforce_row_limit(cur, "permit_payments", MAX_PERMIT_PAYMENTS, "permit payments")
         cur.execute(
@@ -834,8 +889,9 @@ def record_permit_payment(
                 payload.notes,
             ),
         )
+    result = _fetch_permit_detail(conn, permit_id)
     conn.commit()
-    return _fetch_permit_detail(conn, permit_id)
+    return result
 
 
 @router.delete("/{permit_id}/payments/{payment_id}", response_model=PermitDetailOut)
@@ -845,7 +901,7 @@ def delete_permit_payment(
     _current_user: CurrentUser = Depends(require_permission("permits:payments")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> PermitDetailOut:
-    _fetch_permit_detail(conn, permit_id)
+    _ensure_permit_exists(conn, permit_id)
     with conn.cursor() as cur:
         cur.execute(
             "DELETE FROM permitting.permit_payments WHERE id = %s AND permit_id = %s;",
@@ -857,5 +913,6 @@ def delete_permit_payment(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Permit payment not found",
             )
+    result = _fetch_permit_detail(conn, permit_id)
     conn.commit()
-    return _fetch_permit_detail(conn, permit_id)
+    return result

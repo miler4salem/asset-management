@@ -1,6 +1,7 @@
 import { API_BASE_URL } from "../config/map";
 
 const AUTH_TOKEN_STORAGE_KEY = "roanoke_gis_auth_token_v1";
+const ACTIVE_DOMAIN_STORAGE_KEY = "roanoke_gis_domain_id_v1";
 
 let unauthorizedHandler: (() => void) | null = null;
 
@@ -23,6 +24,30 @@ export function setAuthToken(token: string): void {
 export function clearAuthToken(): void {
   try {
     window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getActiveDomainId(): string | null {
+  try {
+    return window.localStorage.getItem(ACTIVE_DOMAIN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setActiveDomainId(domainId: string): void {
+  try {
+    window.localStorage.setItem(ACTIVE_DOMAIN_STORAGE_KEY, domainId);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearActiveDomainId(): void {
+  try {
+    window.localStorage.removeItem(ACTIVE_DOMAIN_STORAGE_KEY);
   } catch {
     // Ignore storage errors
   }
@@ -58,6 +83,7 @@ export async function apiFetchResponse(
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   const url = `${API_BASE_URL}${normalizedPath}`;
   const token = skipAuth ? null : getAuthToken();
+  const domainId = skipAuth ? null : getActiveDomainId();
 
   try {
     const response = await fetch(url, {
@@ -65,6 +91,7 @@ export async function apiFetchResponse(
       signal: controller.signal,
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(token && domainId ? { "X-Domain-Id": domainId } : {}),
         ...headers,
       },
     });

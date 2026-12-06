@@ -11,7 +11,7 @@ import {
   X,
 } from "lucide-react";
 import type { AuthUser } from "../../types/admin";
-import type { AssetDetail, OfficeSection } from "../../types/gis";
+import type { AssetDetail, OperationsSection } from "../../types/gis";
 import {
   ASSET_STATUS_BADGE,
   conditionBadgeClass,
@@ -25,8 +25,8 @@ interface AssetDetailDrawerProps {
   onClose: () => void;
   onEditAsset: (asset: AssetDetail) => void;
   onDeleteAsset: (asset: AssetDetail) => Promise<void>;
-  onOpenInOffice: (target: {
-    section: OfficeSection;
+  onOpenInOperations: (target: {
+    section: OperationsSection;
     assetId: string;
     assetLabel: string;
     action?: "log-inspection" | "create-work-order";
@@ -40,7 +40,7 @@ export function AssetDetailDrawer({
   onClose,
   onEditAsset,
   onDeleteAsset,
-  onOpenInOffice,
+  onOpenInOperations,
 }: AssetDetailDrawerProps) {
   const canWriteAssets = currentUser.permissions.includes("assets:write");
   const canCreateInspections =
@@ -237,10 +237,10 @@ export function AssetDetailDrawer({
               )}
             </div>
 
-            {/* Office View Links for Inspections & Work Orders */}
+            {/* Operations Links for Inspections & Work Orders */}
             <div className="space-y-3">
               <h4 className="text-xs font-semibold tracking-wide text-slate-500 uppercase">
-                Operations (Office View)
+                Operations
               </h4>
 
               {/* Inspections Summary Card */}
@@ -261,14 +261,14 @@ export function AssetDetailDrawer({
                   {latestInspection
                     ? `Latest: Score ${latestInspection.condition_score ?? "—"}/5 by ${latestInspection.inspector_name}${latestInspection.inspected_at ? ` (${new Date(latestInspection.inspected_at).toLocaleDateString()})` : ""}`
                     : scheduledInspections.length > 0
-                      ? `${scheduledInspections.length} scheduled inspection(s) pending in Office View.`
+                      ? `${scheduledInspections.length} scheduled inspection(s) pending in Operations.`
                       : "No inspections logged yet for this asset."}
                 </p>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={() =>
-                      onOpenInOffice({
+                      onOpenInOperations({
                         section: "inspections",
                         assetId: asset.id,
                         assetLabel,
@@ -283,7 +283,7 @@ export function AssetDetailDrawer({
                     <button
                       type="button"
                       onClick={() =>
-                        onOpenInOffice({
+                        onOpenInOperations({
                           section: "inspections",
                           assetId: asset.id,
                           assetLabel,
@@ -328,7 +328,7 @@ export function AssetDetailDrawer({
                   <button
                     type="button"
                     onClick={() =>
-                      onOpenInOffice({
+                      onOpenInOperations({
                         section: "work-orders",
                         assetId: asset.id,
                         assetLabel,
@@ -343,7 +343,7 @@ export function AssetDetailDrawer({
                     <button
                       type="button"
                       onClick={() =>
-                        onOpenInOffice({
+                        onOpenInOperations({
                           section: "work-orders",
                           assetId: asset.id,
                           assetLabel,
@@ -362,7 +362,7 @@ export function AssetDetailDrawer({
               <button
                 type="button"
                 onClick={() =>
-                  onOpenInOffice({
+                  onOpenInOperations({
                     section: "assets",
                     assetId: asset.id,
                     assetLabel,
@@ -370,7 +370,7 @@ export function AssetDetailDrawer({
                 }
                 className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
               >
-                Open Asset in Office Directory
+                Open Asset in Operations Directory
                 <ArrowUpRight className="h-3.5 w-3.5" />
               </button>
             </div>

@@ -6,6 +6,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CalendarClock,
@@ -18,19 +19,22 @@ import {
   RotateCcw,
   Search,
   Trash2,
+  UserCheck,
   Wrench,
   X,
 } from "lucide-react";
+import { fetchUsersLookup } from "../../api/dashboard";
 import {
   createWorkOrder,
   deleteWorkOrder,
   fetchAssetInspections,
+  fetchAssetsLookup,
   fetchWorkOrders,
   updateWorkOrder,
 } from "../../api/gis";
 import type { AuthUser } from "../../types/admin";
+import type { SavedSearchFilterConfig } from "../../types/dashboard";
 import type {
-  AssetSummary,
   Inspection,
   WorkOrder,
   WorkOrderListParams,
@@ -53,62 +57,88 @@ const STATUS_TABS: Array<{ id: "all" | WorkOrderStatus; label: string }> = [
   { id: "cancelled", label: "Cancelled" },
 ];
 
-interface OfficeWorkOrdersPanelProps {
+interface OperationsWorkOrdersPanelProps {
   currentUser: AuthUser;
-  assetOptions: AssetSummary[];
+  activeDomainId: string | null;
   scopedAssetId: string | null;
   scopedAssetLabel: string | null;
   prefillInspectionId: string | null;
+  savedSearchId?: string | null;
+  initialStatus?: "all" | WorkOrderStatus;
+  initialStatuses?: string | null;
+  initialPriority?: "all" | WorkOrderPriority;
+  initialPriorities?: string | null;
+  initialOverdue?: boolean;
+  initialAssignedTo?: string;
+  initialSearch?: string;
   autoOpenCreateNonce: number;
   overdueQuickFilterNonce: number;
   refreshKey: number;
   onClearScopedAsset: () => void;
+  onResetAllFilters?: () => void;
+  onFilterStateChange?: (cfg: SavedSearchFilterConfig) => void;
   onLocateOnMap: (assetId: string) => void;
   onMutated: () => Promise<void>;
   onNotify: (kind: "success" | "error", text: string) => void;
 }
 
-export function OfficeWorkOrdersPanel({
+export function OperationsWorkOrdersPanel({
   currentUser,
-  assetOptions,
+  activeDomainId,
   scopedAssetId,
   scopedAssetLabel,
   prefillInspectionId,
+  savedSearchId = null,
+  initialStatus = "all",
+  initialStatuses = null,
+  initialPriority = "all",
+  initialPriorities = null,
+  initialOverdue = false,
+  initialAssignedTo = "",
+  initialSearch = "",
   autoOpenCreateNonce,
   overdueQuickFilterNonce,
   refreshKey,
   onClearScopedAsset,
+  onResetAllFilters,
+  onFilterStateChange,
   onLocateOnMap,
   onMutated,
   onNotify,
-}: OfficeWorkOrdersPanelProps) {
+}: OperationsWorkOrdersPanelProps) {
   const canManageWorkOrders =
     currentUser.permissions.includes("work_orders:manage");
 
-  // Search & filter state
-  const [searchInput, setSearchInput] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [searchInput, setSearchInput] = useState(initialSearch);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialSearch.trim());
   const [statusFilter, setStatusFilter] = useState<"all" | WorkOrderStatus>(
-    "all",
+    initialStatus,
+  );
+  const [statusesParam, setStatusesParam] = useState<string | null>(
+    initialStatuses,
   );
   const [priorityFilter, setPriorityFilter] = useState<
     "all" | WorkOrderPriority
-  >("all");
-  const [overdueOnly, setOverdueOnly] = useState(false);
+  >(initialPriority);
+  const [prioritiesParam, setPrioritiesParam] = useState<string | null>(
+    initialPriorities,
+  );
+  const [overdueOnly, setOverdueOnly] = useState(initialOverdue);
+  const [assignedToFilter, setAssignedToFilter] = useState(initialAssignedTo);
   const [offset, setOffset] = useState(0);
 
-  // List state
   const [items, setItems] = useState<WorkOrder[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  // Create / Edit Modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [editingWo, setEditingWo] = useState<WorkOrder | null>(null);
   const [assetSearchFilter, setAssetSearchFilter] = useState("");
   const [formAssetId, setFormAssetId] = useState("");
   const [formInspectionId, setFormInspectionId] = useState("");
+  const [formAssignedUserId, setFormAssignedUserId] = useState("");
+  const [siteAddress, setSiteAddress] = useState("");
   const [assetInspections, setAssetInspections] = useState<Inspection[]>([]);
   const [loadingAssetInspections, setLoadingAssetInspections] = useState(false);
   const [title, setTitle] = useState("");
@@ -122,6 +152,40 @@ export function OfficeWorkOrdersPanel({
 
   const listReqIdRef = useRef(0);
   const inspReqIdRef = useRef(0);
+
+  useEffect(() => {
+    setStatusFilter(initialStatus);
+    setStatusesParam(initialStatuses);
+    setPriorityFilter(initialPriority);
+    setPrioritiesParam(initialPriorities);
+    setOverdueOnly(initialOverdue);
+    setAssignedToFilter(initialAssignedTo);
+    setSearchInput(initialSearch);
+    setDebouncedSearch(initialSearch.trim());
+    setOffset(0);
+  }, [
+    savedSearchId,
+    initialStatus,
+    initialStatuses,
+    initialPriority,
+    initialPriorities,
+    initialOverdue,
+    initialAssignedTo,
+    initialSearch,
+  ]);
+
+  // Lazy-load lightweight asset & user lookup only when modal opens or filter needs it
+  const { data: assetOptions = [] } = useQuery({
+    queryKey: ["assets", "lookup", activeDomainId],
+    queryFn: () => fetchAssetsLookup(undefined, 250),
+    enabled: modalOpen,
+  });
+
+  const { data: userOptions = [] } = useQuery({
+    queryKey: ["users", "lookup", activeDomainId],
+    queryFn: fetchUsersLookup,
+    enabled: modalOpen || Boolean(assignedToFilter),
+  });
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -138,6 +202,7 @@ export function OfficeWorkOrdersPanel({
   useEffect(() => {
     if (overdueQuickFilterNonce > 0) {
       setStatusFilter("all");
+      setStatusesParam(null);
       setOverdueOnly(true);
       setOffset(0);
     }
@@ -148,10 +213,10 @@ export function OfficeWorkOrdersPanel({
       setEditingWo(null);
       setFormError(null);
       setAssetSearchFilter("");
-      const defaultAssetId =
-        initialAssetId ?? scopedAssetId ?? assetOptions[0]?.id ?? "";
-      setFormAssetId(defaultAssetId);
+      setFormAssetId(initialAssetId ?? scopedAssetId ?? "");
       setFormInspectionId(initialInspectionId ?? "");
+      setFormAssignedUserId("");
+      setSiteAddress("");
       setTitle("");
       setPriority("medium");
       setFormStatus("open");
@@ -160,7 +225,7 @@ export function OfficeWorkOrdersPanel({
       setDescription("");
       setModalOpen(true);
     },
-    [scopedAssetId, assetOptions],
+    [scopedAssetId],
   );
 
   useEffect(() => {
@@ -182,8 +247,10 @@ export function OfficeWorkOrdersPanel({
     setEditingWo(wo);
     setFormError(null);
     setAssetSearchFilter("");
-    setFormAssetId(wo.asset_id);
+    setFormAssetId(wo.asset_id ?? "");
     setFormInspectionId(wo.inspection_id ?? "");
+    setFormAssignedUserId(wo.assigned_user_id ?? "");
+    setSiteAddress(wo.site_address ?? "");
     setTitle(wo.title);
     setPriority(wo.priority);
     setFormStatus(wo.status);
@@ -195,7 +262,6 @@ export function OfficeWorkOrdersPanel({
     setModalOpen(true);
   };
 
-  // Load inspections for the currently selected asset inside the modal
   useEffect(() => {
     if (!modalOpen || !formAssetId) {
       setAssetInspections([]);
@@ -220,23 +286,65 @@ export function OfficeWorkOrdersPanel({
     })();
   }, [modalOpen, formAssetId]);
 
+  useEffect(() => {
+    if (!onFilterStateChange) return;
+    const cfg: SavedSearchFilterConfig = {};
+    if (statusFilter !== "all") {
+      cfg.status = [statusFilter];
+    } else if (statusesParam) {
+      cfg.status = statusesParam.split(",").filter(Boolean);
+    }
+    if (priorityFilter !== "all") {
+      cfg.priority = [priorityFilter];
+    } else if (prioritiesParam) {
+      cfg.priority = prioritiesParam.split(",").filter(Boolean);
+    }
+    if (overdueOnly) cfg.overdue = true;
+    if (assignedToFilter) cfg.assigned_to = assignedToFilter;
+    if (debouncedSearch) cfg.search = debouncedSearch;
+    onFilterStateChange(cfg);
+  }, [
+    statusFilter,
+    statusesParam,
+    priorityFilter,
+    prioritiesParam,
+    overdueOnly,
+    assignedToFilter,
+    debouncedSearch,
+    onFilterStateChange,
+  ]);
+
   const activeFilters = useMemo<WorkOrderListParams>(() => {
     const params: WorkOrderListParams = {
       limit: PAGE_SIZE,
       offset,
     };
-    if (statusFilter !== "all") params.status = statusFilter;
-    if (priorityFilter !== "all") params.priority = priorityFilter;
+    if (savedSearchId) params.saved_search_id = savedSearchId;
+    if (statusFilter !== "all") {
+      params.status = statusFilter;
+    } else if (statusesParam) {
+      params.statuses = statusesParam;
+    }
+    if (priorityFilter !== "all") {
+      params.priority = priorityFilter;
+    } else if (prioritiesParam) {
+      params.priorities = prioritiesParam;
+    }
     if (scopedAssetId) params.asset_id = scopedAssetId;
     if (overdueOnly) params.overdue = true;
+    if (assignedToFilter) params.assigned_to = assignedToFilter;
     if (debouncedSearch) params.search = debouncedSearch;
     return params;
   }, [
     offset,
+    savedSearchId,
     statusFilter,
+    statusesParam,
     priorityFilter,
+    prioritiesParam,
     scopedAssetId,
     overdueOnly,
+    assignedToFilter,
     debouncedSearch,
   ]);
 
@@ -324,10 +432,6 @@ export function OfficeWorkOrdersPanel({
     event.preventDefault();
     setFormError(null);
 
-    if (!editingWo && !formAssetId) {
-      setFormError("Please select an asset.");
-      return;
-    }
     if (!title.trim()) {
       setFormError("Work order title is required.");
       return;
@@ -345,27 +449,33 @@ export function OfficeWorkOrdersPanel({
 
     setSubmitting(true);
     try {
+      const normalizedAssetId = formAssetId || null;
       if (editingWo) {
         await updateWorkOrder(editingWo.id, {
-          inspection_id: formInspectionId || null,
+          asset_id: normalizedAssetId,
+          inspection_id: normalizedAssetId ? formInspectionId || null : null,
+          assigned_user_id: formAssignedUserId || null,
           title: title.trim(),
           description: description.trim() || null,
           priority,
           status: formStatus,
           estimated_cost: costNum,
           due_date: dueDate || null,
+          site_address: siteAddress.trim() || null,
         });
         onNotify("success", `Updated work order "${title.trim()}".`);
       } else {
         await createWorkOrder({
-          asset_id: formAssetId,
-          inspection_id: formInspectionId || null,
+          asset_id: normalizedAssetId,
+          inspection_id: normalizedAssetId ? formInspectionId || null : null,
+          assigned_user_id: formAssignedUserId || null,
           title: title.trim(),
           description: description.trim() || null,
           priority,
           status: formStatus,
           estimated_cost: costNum,
           due_date: dueDate || null,
+          site_address: siteAddress.trim() || null,
         });
         onNotify("success", `Created work order "${title.trim()}".`);
       }
@@ -384,12 +494,16 @@ export function OfficeWorkOrdersPanel({
     setSearchInput("");
     setDebouncedSearch("");
     setStatusFilter("all");
+    setStatusesParam(null);
     setPriorityFilter("all");
+    setPrioritiesParam(null);
     setOverdueOnly(false);
+    setAssignedToFilter("");
     setOffset(0);
     if (scopedAssetId) {
       onClearScopedAsset();
     }
+    onResetAllFilters?.();
   };
 
   const startRow = total === 0 ? 0 : offset + 1;
@@ -404,8 +518,8 @@ export function OfficeWorkOrdersPanel({
               Work Orders
             </h2>
             <p className="text-sm text-slate-600">
-              Search, assign, complete, and track municipal maintenance work
-              orders.
+              Search, assign, complete, and track asset-linked and general
+              operations work orders.
             </p>
           </div>
           {canManageWorkOrders && (
@@ -420,17 +534,17 @@ export function OfficeWorkOrdersPanel({
           )}
         </div>
 
-        {/* Status Tabs + Search & Filters */}
         <div className="space-y-3 border-b border-slate-100 bg-slate-50/60 px-6 py-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-0.5">
               {STATUS_TABS.map((tab) => {
-                const active = statusFilter === tab.id;
+                const active = statusFilter === tab.id && !statusesParam;
                 return (
                   <button
                     key={tab.id}
                     type="button"
                     onClick={() => {
+                      setStatusesParam(null);
                       setStatusFilter(tab.id);
                       setOffset(0);
                     }}
@@ -446,18 +560,36 @@ export function OfficeWorkOrdersPanel({
               })}
             </div>
 
-            <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700">
-              <input
-                type="checkbox"
-                checked={overdueOnly}
-                onChange={(e) => {
-                  setOverdueOnly(e.target.checked);
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setAssignedToFilter((prev) => (prev === "me" ? "" : "me"));
                   setOffset(0);
                 }}
-                className="h-3.5 w-3.5 rounded border-slate-300"
-              />
-              Overdue Only
-            </label>
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                  assignedToFilter === "me"
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                <UserCheck className="h-3.5 w-3.5" />
+                Assigned to Me
+              </button>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={overdueOnly}
+                  onChange={(e) => {
+                    setOverdueOnly(e.target.checked);
+                    setOffset(0);
+                  }}
+                  className="h-3.5 w-3.5 rounded border-slate-300"
+                />
+                Overdue Only
+              </label>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -467,7 +599,7 @@ export function OfficeWorkOrdersPanel({
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Search title, description, asset tag, or asset name..."
+                placeholder="Search title, description, address, asset tag..."
                 className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pr-3 pl-9 text-sm focus:border-slate-900 focus:outline-none"
               />
             </div>
@@ -475,6 +607,7 @@ export function OfficeWorkOrdersPanel({
             <select
               value={priorityFilter}
               onChange={(e) => {
+                setPrioritiesParam(null);
                 setPriorityFilter(
                   e.target.value as "all" | WorkOrderPriority,
                 );
@@ -514,7 +647,6 @@ export function OfficeWorkOrdersPanel({
           </div>
         </div>
 
-        {/* Work Orders List */}
         {loading ? (
           <div className="p-8 text-center text-sm text-slate-500">
             Loading work orders...
@@ -552,13 +684,23 @@ export function OfficeWorkOrdersPanel({
                           Overdue
                         </span>
                       )}
-                      <span className="font-mono text-xs font-semibold text-slate-700">
-                        {wo.asset_tag ?? "—"}
-                      </span>
-                      <span className="text-xs text-slate-500">
-                        {wo.asset_name}
-                        {wo.asset_type_label ? ` (${wo.asset_type_label})` : ""}
-                      </span>
+                      {wo.asset_id ? (
+                        <>
+                          <span className="font-mono text-xs font-semibold text-slate-700">
+                            {wo.asset_tag ?? "—"}
+                          </span>
+                          <span className="text-xs text-slate-500">
+                            {wo.asset_name}
+                            {wo.asset_type_label
+                              ? ` (${wo.asset_type_label})`
+                              : ""}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                          {wo.site_address || "General Operations Task"}
+                        </span>
+                      )}
                     </div>
 
                     <h3 className="text-sm font-semibold text-slate-900">
@@ -573,6 +715,15 @@ export function OfficeWorkOrdersPanel({
 
                     <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500">
                       <span>Due: {wo.due_date ?? "Unscheduled"}</span>
+                      <span>
+                        Assignee:{" "}
+                        <strong className="font-medium text-slate-700">
+                          {wo.assigned_user_name ?? "Unassigned"}
+                        </strong>
+                      </span>
+                      {wo.site_address && wo.asset_id && (
+                        <span>Location: {wo.site_address}</span>
+                      )}
                       {wo.estimated_cost !== null && (
                         <span>
                           Est. Cost: ${wo.estimated_cost.toLocaleString()}
@@ -627,15 +778,17 @@ export function OfficeWorkOrdersPanel({
                       </select>
                     )}
 
-                    <button
-                      type="button"
-                      onClick={() => onLocateOnMap(wo.asset_id)}
-                      title="Locate asset on Map View"
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                    >
-                      <MapPin className="h-3.5 w-3.5" />
-                      Map
-                    </button>
+                    {wo.asset_id && (
+                      <button
+                        type="button"
+                        onClick={() => onLocateOnMap(wo.asset_id!)}
+                        title="Locate asset on Map View"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        <MapPin className="h-3.5 w-3.5" />
+                        Map
+                      </button>
+                    )}
 
                     {canManageWorkOrders && (
                       <>
@@ -695,7 +848,6 @@ export function OfficeWorkOrdersPanel({
         </div>
       </section>
 
-      {/* Create / Edit Work Order Modal */}
       {modalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
@@ -711,12 +863,12 @@ export function OfficeWorkOrdersPanel({
                 <div>
                   <h3 className="text-base font-semibold text-slate-900">
                     {editingWo
-                      ? `Edit Work Order (${editingWo.asset_tag ?? "Asset"})`
+                      ? `Edit Work Order (${editingWo.asset_tag ?? "General"})`
                       : "Create Work Order"}
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Assign maintenance scope, priority, schedule, and optional
-                    linked inspection.
+                    Create an asset-linked repair or a standalone operations/facility
+                    work order.
                   </p>
                 </div>
               </div>
@@ -739,43 +891,46 @@ export function OfficeWorkOrdersPanel({
                 </div>
               )}
 
-              {!editingWo ? (
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">
-                    Target Asset *
-                  </label>
-                  <input
-                    type="text"
-                    value={assetSearchFilter}
-                    onChange={(e) => setAssetSearchFilter(e.target.value)}
-                    placeholder="Quick-filter asset dropdown by tag or name..."
-                    className="mb-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
-                  />
-                  <select
-                    value={formAssetId}
-                    onChange={(e) => {
-                      setFormAssetId(e.target.value);
-                      setFormInspectionId("");
-                    }}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
-                    required
-                  >
-                    {filteredAssetOptions.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.asset_tag} — {a.name} ({a.asset_type_label})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ) : (
-                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
-                  Asset:{" "}
-                  <span className="font-mono font-semibold">
-                    {editingWo.asset_tag}
-                  </span>{" "}
-                  · {editingWo.asset_name}
-                </div>
-              )}
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Linked GIS Asset (optional — leave blank for Solid Waste / Facilities tasks)
+                </label>
+                <input
+                  type="text"
+                  value={assetSearchFilter}
+                  onChange={(e) => setAssetSearchFilter(e.target.value)}
+                  placeholder="Quick-filter asset dropdown by tag or name..."
+                  className="mb-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
+                />
+                <select
+                  value={formAssetId}
+                  onChange={(e) => {
+                    setFormAssetId(e.target.value);
+                    setFormInspectionId("");
+                  }}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                >
+                  <option value="">Unlinked / General Location Work Order</option>
+                  {filteredAssetOptions.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.asset_tag} — {a.name} ({a.asset_type_label})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Site Address / Building Location (optional)
+                </label>
+                <input
+                  type="text"
+                  value={siteAddress}
+                  onChange={(e) => setSiteAddress(e.target.value)}
+                  placeholder="e.g. 215 Church Ave SW, Municipal Building Room B"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                />
+              </div>
 
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-700">
@@ -791,7 +946,7 @@ export function OfficeWorkOrdersPanel({
                 />
               </div>
 
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid gap-4 sm:grid-cols-3">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">
                     Priority
@@ -827,6 +982,24 @@ export function OfficeWorkOrdersPanel({
                     <option value="cancelled">Cancelled</option>
                   </select>
                 </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Assigned To
+                  </label>
+                  <select
+                    value={formAssignedUserId}
+                    onChange={(e) => setFormAssignedUserId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                  >
+                    <option value="">Unassigned</option>
+                    {userOptions.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.full_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2">
@@ -858,30 +1031,32 @@ export function OfficeWorkOrdersPanel({
                 </div>
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">
-                  Linked Inspection (optional)
-                </label>
-                <select
-                  value={formInspectionId}
-                  onChange={(e) => setFormInspectionId(e.target.value)}
-                  disabled={loadingAssetInspections}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none disabled:bg-slate-50"
-                >
-                  <option value="">None (Standalone Work Order)</option>
-                  {assetInspections.map((insp) => (
-                    <option key={insp.id} value={insp.id}>
-                      {insp.condition_score !== null
-                        ? `Score ${insp.condition_score}/5`
-                        : "Scheduled"}{" "}
-                      · {insp.inspector_name} ·{" "}
-                      {insp.inspected_at
-                        ? new Date(insp.inspected_at).toLocaleDateString()
-                        : insp.due_date ?? "Pending"}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {formAssetId && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Linked Inspection (optional)
+                  </label>
+                  <select
+                    value={formInspectionId}
+                    onChange={(e) => setFormInspectionId(e.target.value)}
+                    disabled={loadingAssetInspections}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none disabled:bg-slate-50"
+                  >
+                    <option value="">None (Standalone Work Order)</option>
+                    {assetInspections.map((insp) => (
+                      <option key={insp.id} value={insp.id}>
+                        {insp.condition_score !== null
+                          ? `Score ${insp.condition_score}/5`
+                          : "Scheduled"}{" "}
+                        · {insp.inspector_name} ·{" "}
+                        {insp.inspected_at
+                          ? new Date(insp.inspected_at).toLocaleDateString()
+                          : insp.due_date ?? "Pending"}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-700">

@@ -62,6 +62,7 @@ class AuditLogOut(BaseModel):
     changed_by: UUID | None = None
     changed_by_name: str | None = None
     changed_by_email: str | None = None
+    domain_id: UUID | None = None
     changed_at: datetime
     old_data: dict[str, Any] | None = None
     new_data: dict[str, Any] | None = None

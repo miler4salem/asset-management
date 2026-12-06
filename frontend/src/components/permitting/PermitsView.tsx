@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardList,
   CreditCard,
   DollarSign,
@@ -15,7 +18,9 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
-import { fetchAssetsList } from "../../api/gis";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { fetchSavedSearches, createSavedSearch } from "../../api/dashboard";
+import { fetchAssetsLookup } from "../../api/gis";
 import {
   addPermitFee,
   addPermitPerson,
@@ -34,22 +39,19 @@ import {
   updatePermitFee,
   updatePermitTask,
 } from "../../api/permitting";
-import type { AuthUser } from "../../types/admin";
-import type { AssetSummary, TemporaryPermitGraphic } from "../../types/gis";
+import { useAuthDomain } from "../../contexts/AuthDomainContext";
+import type { SavedSearchFilterConfig, SavedSearchInput } from "../../types/dashboard";
 import type {
-  License,
   PaymentMethod,
   PermitCreateInput,
   PermitDetail,
+  PermitListParams,
   PermitPartyRole,
   PermitStatus,
-  PermitSubtype,
   PermitSummary,
   PermitTask,
   PermitTaskStatus,
   PermitUpdateInput,
-  Person,
-  PersonLicense,
 } from "../../types/permitting";
 import {
   PERMIT_STATUS_BADGE,
@@ -57,63 +59,79 @@ import {
   formatCurrency,
   formatDateTime,
 } from "../../utils/format";
+import { FilterChipsBar, type FilterChip } from "../dashboard/FilterChipsBar";
+import { SaveSearchModal } from "../dashboard/SaveSearchModal";
 import { PartiesLicensesPanel } from "./PartiesLicensesPanel";
 import { PermitFormModal } from "./PermitFormModal";
 
-export interface PermitNavigationTarget {
-  permitId: string;
-  nonce: number;
-}
-
-interface PermitsViewProps {
-  currentUser: AuthUser;
-  navigationTarget?: PermitNavigationTarget | null;
-  onLocatePermitOnMap: (graphic: TemporaryPermitGraphic) => void;
-  onLocateAssetOnMap: (assetId: string) => void;
-  onNotify: (kind: "success" | "error", text: string) => void;
-}
+const PAGE_SIZE = 25;
 
 type PermitsTab = "permits" | "parties";
 
-export function PermitsView({
-  currentUser,
-  navigationTarget = null,
-  onLocatePermitOnMap,
-  onLocateAssetOnMap,
-  onNotify,
-}: PermitsViewProps) {
-  const canManagePermits = currentUser.permissions.includes("permits:manage");
+export function PermitsView() {
+  const { authUser, activeDomainId, notify } = useAuthDomain();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const canManagePermits =
+    authUser?.permissions.includes("permits:manage") ?? false;
   const canReviewPermits =
-    currentUser.permissions.includes("permits:review") || canManagePermits;
+    (authUser?.permissions.includes("permits:review") ?? false) ||
+    canManagePermits;
   const canProcessPayments =
-    currentUser.permissions.includes("permits:payments");
+    authUser?.permissions.includes("permits:payments") ?? false;
   const canManageFees = canProcessPayments || canManagePermits;
+  const canPublishShared =
+    authUser !== null &&
+    (authUser.roles.some((r) => r.code === "ADMIN") ||
+      authUser.permissions.includes("permits:config"));
 
-  const [activeTab, setActiveTab] = useState<PermitsTab>("permits");
-  const [loading, setLoading] = useState(true);
+  const tabParam = searchParams.get("tab");
+  const activeTab: PermitsTab = tabParam === "parties" ? "parties" : "permits";
+  const savedSearchId = searchParams.get("savedSearchId");
+  const urlStatus = searchParams.get("status") as PermitStatus | null;
+  const urlStatuses = searchParams.get("statuses");
+  const urlSubtypeId = searchParams.get("permit_subtype_id");
+  const urlUnpaidRequired = searchParams.get("unpaid_required") === "true";
+  const urlSearch = searchParams.get("search") ?? "";
+  const urlPermitId = searchParams.get("permitId");
+  const urlAction = searchParams.get("action");
+
+  // Filters & Pagination (server-side!)
+  const [searchInput, setSearchInput] = useState(urlSearch);
+  const [debouncedSearch, setDebouncedSearch] = useState(urlSearch.trim());
+  const [statusFilter, setStatusFilter] = useState<PermitStatus | "all">(
+    urlStatus ?? "all",
+  );
+  const [statusesParam, setStatusesParam] = useState<string | null>(
+    urlStatuses,
+  );
+  const [subtypeFilter, setSubtypeFilter] = useState<string>(
+    urlSubtypeId ?? "all",
+  );
+  const [unpaidRequiredOnly, setUnpaidRequiredOnly] =
+    useState(urlUnpaidRequired);
+  const [offset, setOffset] = useState(0);
+
   const [permits, setPermits] = useState<PermitSummary[]>([]);
-  const [subtypes, setSubtypes] = useState<PermitSubtype[]>([]);
-  const [assets, setAssets] = useState<AssetSummary[]>([]);
-  const [people, setPeople] = useState<Person[]>([]);
-  const [licenses, setLicenses] = useState<License[]>([]);
-  const [personLicenses, setPersonLicenses] = useState<PersonLicense[]>([]);
-
-  // Filters
-  const [searchInput, setSearchInput] = useState("");
-  const [statusFilter, setStatusFilter] = useState<PermitStatus | "all">("all");
-  const [subtypeFilter, setSubtypeFilter] = useState<string>("all");
+  const [totalPermits, setTotalPermits] = useState(0);
+  const [loading, setLoading] = useState(true);
 
   // Selection & Detail
-  const [selectedPermitId, setSelectedPermitId] = useState<string | null>(null);
+  const [selectedPermitId, setSelectedPermitId] = useState<string | null>(
+    urlPermitId,
+  );
   const [selectedPermit, setSelectedPermit] = useState<PermitDetail | null>(
     null,
   );
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [complianceError, setComplianceError] = useState<string | null>(null);
 
-  // Create/Edit Modal
+  // Create/Edit Modal & Save Search Modal
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<"create" | "edit">("create");
+  const [saveModalOpen, setSaveModalOpen] = useState(false);
 
   // Inline Party Attachment Form
   const [attachPersonId, setAttachPersonId] = useState("");
@@ -138,47 +156,169 @@ export function PermitsView({
   const [paymentRef, setPaymentRef] = useState("");
   const [recordingPayment, setRecordingPayment] = useState(false);
 
-  const loadWorkspaceData = useCallback(async () => {
+  const listReqRef = useRef(0);
+  const lastActionRef = useRef(false);
+
+  useEffect(() => {
+    setSearchInput(urlSearch);
+    setDebouncedSearch(urlSearch.trim());
+    setStatusFilter(urlStatus ?? "all");
+    setStatusesParam(urlStatuses);
+    setSubtypeFilter(urlSubtypeId ?? "all");
+    setUnpaidRequiredOnly(urlUnpaidRequired);
+    setOffset(0);
+  }, [
+    savedSearchId,
+    urlStatus,
+    urlStatuses,
+    urlSubtypeId,
+    urlUnpaidRequired,
+    urlSearch,
+  ]);
+
+  useEffect(() => {
+    if (urlPermitId) {
+      setSelectedPermitId(urlPermitId);
+    }
+  }, [urlPermitId]);
+
+  useEffect(() => {
+    if (urlAction === "new" && canManagePermits && !lastActionRef.current) {
+      lastActionRef.current = true;
+      setFormMode("create");
+      setFormOpen(true);
+    }
+  }, [urlAction, canManagePermits]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+      setOffset(0);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  const { data: subtypes = [] } = useQuery({
+    queryKey: ["permitting", "subtypes", activeDomainId],
+    queryFn: () => fetchPermitSubtypes({ activeOnly: false }),
+    enabled: Boolean(authUser),
+  });
+
+  const { data: savedSearches = [] } = useQuery({
+    queryKey: ["saved-searches", "permits", activeDomainId],
+    queryFn: () => fetchSavedSearches("permits"),
+    enabled: Boolean(authUser),
+  });
+
+  // Lazy-load lightweight asset lookup only when permit create/edit modal opens
+  const { data: assetLookup = [] } = useQuery({
+    queryKey: ["assets", "lookup", activeDomainId],
+    queryFn: () => fetchAssetsLookup(undefined, 250),
+    enabled: formOpen,
+  });
+
+  // Lazy-load parties & licenses only when Parties tab is open or a permit detail is viewed
+  const shouldLoadParties =
+    activeTab === "parties" || (selectedPermitId !== null && canManagePermits);
+
+  const {
+    data: people = [],
+    refetch: refetchPeople,
+  } = useQuery({
+    queryKey: ["permitting", "people"],
+    queryFn: () => fetchPeople(),
+    enabled: shouldLoadParties,
+  });
+
+  const {
+    data: licenses = [],
+    refetch: refetchLicenses,
+  } = useQuery({
+    queryKey: ["permitting", "licenses"],
+    queryFn: () => fetchLicenses(),
+    enabled: activeTab === "parties",
+  });
+
+  const {
+    data: personLicenses = [],
+    refetch: refetchPersonLicenses,
+  } = useQuery({
+    queryKey: ["permitting", "person-licenses"],
+    queryFn: () => fetchPersonLicenses(),
+    enabled: shouldLoadParties,
+  });
+
+  useEffect(() => {
+    if (people.length > 0 && !attachPersonId) {
+      setAttachPersonId(people[0].id);
+    }
+  }, [people, attachPersonId]);
+
+  const activeListParams = useMemo<PermitListParams>(() => {
+    const params: PermitListParams = {
+      limit: PAGE_SIZE,
+      offset,
+    };
+    if (savedSearchId) params.saved_search_id = savedSearchId;
+    if (statusFilter !== "all") {
+      params.status = statusFilter;
+    } else if (statusesParam) {
+      params.statuses = statusesParam;
+    }
+    if (subtypeFilter !== "all") params.permit_subtype_id = subtypeFilter;
+    if (unpaidRequiredOnly) params.unpaid_required = true;
+    if (debouncedSearch) params.search = debouncedSearch;
+    return params;
+  }, [
+    offset,
+    savedSearchId,
+    statusFilter,
+    statusesParam,
+    subtypeFilter,
+    unpaidRequiredOnly,
+    debouncedSearch,
+  ]);
+
+  const loadPermits = useCallback(async () => {
+    const reqId = ++listReqRef.current;
     setLoading(true);
     try {
-      const [permitsRes, subtypesRes, assetsRes, peopleRes, licRes, plRes] =
-        await Promise.all([
-          fetchPermitsList({ limit: 200 }),
-          fetchPermitSubtypes({ activeOnly: false }),
-          fetchAssetsList({ limit: 200 }),
-          fetchPeople(),
-          fetchLicenses(),
-          fetchPersonLicenses(),
-        ]);
-      setPermits(permitsRes.items);
-      setSubtypes(subtypesRes);
-      setAssets(assetsRes.items);
-      setPeople(peopleRes);
-      setLicenses(licRes);
-      setPersonLicenses(plRes);
-
-      if (peopleRes.length > 0 && !attachPersonId) {
-        setAttachPersonId(peopleRes[0].id);
-      }
-      if (!selectedPermitId && permitsRes.items.length > 0) {
-        setSelectedPermitId(permitsRes.items[0].id);
+      const res = await fetchPermitsList(activeListParams);
+      if (reqId !== listReqRef.current) return;
+      setPermits(res.items);
+      setTotalPermits(res.total);
+      if (
+        res.items.length > 0 &&
+        (!selectedPermitId ||
+          !res.items.some((item) => item.id === selectedPermitId))
+      ) {
+        if (!urlPermitId) {
+          setSelectedPermitId(res.items[0].id);
+        }
+      } else if (res.items.length === 0) {
+        setSelectedPermitId(null);
       }
     } catch (error) {
-      onNotify(
+      if (reqId !== listReqRef.current) return;
+      notify(
         "error",
         error instanceof Error
           ? error.message
-          : "Could not load permitting workspace (ensure SQL 07-10 scripts are applied).",
+          : "Could not load permits.",
       );
     } finally {
-      setLoading(false);
+      if (reqId === listReqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [attachPersonId, onNotify, selectedPermitId]);
+  }, [activeListParams, notify, selectedPermitId, urlPermitId]);
 
   useEffect(() => {
-    void loadWorkspaceData();
+    if (activeTab === "permits") {
+      void loadPermits();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [activeTab, activeListParams, activeDomainId]);
 
   const loadPermitDetail = useCallback(
     async (permitId: string) => {
@@ -193,7 +333,7 @@ export function PermitsView({
             : "",
         );
       } catch (error) {
-        onNotify(
+        notify(
           "error",
           error instanceof Error
             ? error.message
@@ -203,7 +343,7 @@ export function PermitsView({
         setLoadingDetail(false);
       }
     },
-    [onNotify],
+    [notify],
   );
 
   useEffect(() => {
@@ -213,29 +353,6 @@ export function PermitsView({
     }
     void loadPermitDetail(selectedPermitId);
   }, [selectedPermitId, loadPermitDetail]);
-
-  useEffect(() => {
-    if (!navigationTarget) return;
-    setActiveTab("permits");
-    setSelectedPermitId(navigationTarget.permitId);
-  }, [navigationTarget]);
-
-  const filteredPermits = useMemo(() => {
-    const q = searchInput.trim().toLowerCase();
-    return permits.filter((p) => {
-      if (statusFilter !== "all" && p.status !== statusFilter) return false;
-      if (subtypeFilter !== "all" && p.permit_subtype_id !== subtypeFilter) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        p.permit_number.toLowerCase().includes(q) ||
-        p.title.toLowerCase().includes(q) ||
-        (p.site_address ?? "").toLowerCase().includes(q) ||
-        p.permit_subtype_name.toLowerCase().includes(q)
-      );
-    });
-  }, [permits, searchInput, statusFilter, subtypeFilter]);
 
   const availableLicensesForAttachPerson = useMemo(
     () => personLicenses.filter((pl) => pl.person_id === attachPersonId),
@@ -250,8 +367,10 @@ export function PermitsView({
         ? detail.balance.balance_due.toFixed(2)
         : "",
     );
-    const listRes = await fetchPermitsList({ limit: 200 });
-    setPermits(listRes.items);
+    await Promise.all([
+      loadPermits(),
+      qc.invalidateQueries({ queryKey: ["dashboard", "permits"] }),
+    ]);
   };
 
   const handleSavePermitModal = async (
@@ -260,14 +379,14 @@ export function PermitsView({
     if (formMode === "create") {
       const created = await createPermit(input as PermitCreateInput);
       await syncUpdatedPermit(created);
-      onNotify("success", `Created permit ${created.permit_number}.`);
+      notify("success", `Created permit ${created.permit_number}.`);
     } else if (selectedPermit) {
       const updated = await updatePermit(
         selectedPermit.id,
         input as PermitUpdateInput,
       );
       await syncUpdatedPermit(updated);
-      onNotify("success", `Updated permit ${updated.permit_number}.`);
+      notify("success", `Updated permit ${updated.permit_number}.`);
     }
   };
 
@@ -279,7 +398,7 @@ export function PermitsView({
         status: nextStatus,
       });
       await syncUpdatedPermit(updated);
-      onNotify(
+      notify(
         "success",
         `Permit ${updated.permit_number} moved to ${updated.status.replaceAll("_", " ")}.`,
       );
@@ -287,7 +406,7 @@ export function PermitsView({
       const message =
         error instanceof Error ? error.message : "Status update failed.";
       setComplianceError(message);
-      onNotify("error", message);
+      notify("error", message);
     }
   };
 
@@ -302,12 +421,14 @@ export function PermitsView({
     }
     try {
       await deletePermit(selectedPermit.id);
-      const listRes = await fetchPermitsList({ limit: 200 });
-      setPermits(listRes.items);
-      setSelectedPermitId(listRes.items[0]?.id ?? null);
-      onNotify("success", "Permit deleted.");
+      setSelectedPermitId(null);
+      await Promise.all([
+        loadPermits(),
+        qc.invalidateQueries({ queryKey: ["dashboard", "permits"] }),
+      ]);
+      notify("success", "Permit deleted.");
     } catch (error) {
-      onNotify(
+      notify(
         "error",
         error instanceof Error ? error.message : "Could not delete permit.",
       );
@@ -326,9 +447,9 @@ export function PermitsView({
       });
       setAttachPersonLicenseId("");
       await syncUpdatedPermit(updated);
-      onNotify("success", "Attached party to permit.");
+      notify("success", "Attached party to permit.");
     } catch (error) {
-      onNotify(
+      notify(
         "error",
         error instanceof Error ? error.message : "Could not attach party.",
       );
@@ -342,9 +463,9 @@ export function PermitsView({
     try {
       const updated = await removePermitPerson(selectedPermit.id, linkId);
       await syncUpdatedPermit(updated);
-      onNotify("success", "Removed party from permit.");
+      notify("success", "Removed party from permit.");
     } catch (error) {
-      onNotify(
+      notify(
         "error",
         error instanceof Error ? error.message : "Could not remove party.",
       );
@@ -367,9 +488,9 @@ export function PermitsView({
         review_notes: noteValue ?? null,
       });
       await syncUpdatedPermit(updated);
-      onNotify("success", `Updated task "${task.task_name}".`);
+      notify("success", `Updated task "${task.task_name}".`);
     } catch (error) {
-      onNotify(
+      notify(
         "error",
         error instanceof Error ? error.message : "Could not update task.",
       );
@@ -393,9 +514,9 @@ export function PermitsView({
       setFeeDesc("");
       setFeeAmount("");
       await syncUpdatedPermit(updated);
-      onNotify("success", "Added fee line item.");
+      notify("success", "Added fee line item.");
     } catch (error) {
-      onNotify(
+      notify(
         "error",
         error instanceof Error ? error.message : "Could not add fee.",
       );
@@ -411,9 +532,9 @@ export function PermitsView({
         status: "waived",
       });
       await syncUpdatedPermit(updated);
-      onNotify("success", "Fee waived.");
+      notify("success", "Fee waived.");
     } catch (error) {
-      onNotify(
+      notify(
         "error",
         error instanceof Error ? error.message : "Could not waive fee.",
       );
@@ -425,7 +546,7 @@ export function PermitsView({
     if (!selectedPermit) return;
     const amount = Number(paymentAmount);
     if (!Number.isFinite(amount) || amount <= 0) {
-      onNotify("error", "Payment amount must be greater than zero.");
+      notify("error", "Payment amount must be greater than zero.");
       return;
     }
     setRecordingPayment(true);
@@ -437,12 +558,12 @@ export function PermitsView({
       });
       setPaymentRef("");
       await syncUpdatedPermit(updated);
-      onNotify(
+      notify(
         "success",
         `Recorded ${formatCurrency(amount)} payment and reconciled permit fees.`,
       );
     } catch (error) {
-      onNotify(
+      notify(
         "error",
         error instanceof Error ? error.message : "Could not record payment.",
       );
@@ -456,9 +577,9 @@ export function PermitsView({
     try {
       const updated = await deletePermitPayment(selectedPermit.id, paymentId);
       await syncUpdatedPermit(updated);
-      onNotify("success", "Payment voided and fees recalculated.");
+      notify("success", "Payment voided and fees recalculated.");
     } catch (error) {
-      onNotify(
+      notify(
         "error",
         error instanceof Error ? error.message : "Could not remove payment.",
       );
@@ -473,20 +594,157 @@ export function PermitsView({
     ) {
       return;
     }
-    onLocatePermitOnMap({
-      id: selectedPermit.id,
-      permit_number: selectedPermit.permit_number,
-      title: selectedPermit.title,
-      status: selectedPermit.status,
-      site_address: selectedPermit.site_address,
-      permit_subtype_name: selectedPermit.permit_subtype_name,
-      longitude: selectedPermit.longitude,
-      latitude: selectedPermit.latitude,
-    });
+    navigate(`/map?permitId=${selectedPermit.id}`);
   };
+
+  const setTab = (nextTab: PermitsTab) => {
+    const next = new URLSearchParams(searchParams);
+    if (nextTab === "parties") {
+      next.set("tab", "parties");
+    } else {
+      next.delete("tab");
+    }
+    setSearchParams(next);
+  };
+
+  const removeUrlParam = (key: string) => {
+    const next = new URLSearchParams(searchParams);
+    next.delete(key);
+    setSearchParams(next);
+  };
+
+  const clearAllFilters = () => {
+    setSearchInput("");
+    setDebouncedSearch("");
+    setStatusFilter("all");
+    setStatusesParam(null);
+    setSubtypeFilter("all");
+    setUnpaidRequiredOnly(false);
+    setOffset(0);
+    setSearchParams(new URLSearchParams());
+  };
+
+  const activeSavedSearch = useMemo(
+    () => savedSearches.find((s) => s.id === savedSearchId) ?? null,
+    [savedSearches, savedSearchId],
+  );
+
+  const chips = useMemo<FilterChip[]>(() => {
+    const list: FilterChip[] = [];
+    if (activeSavedSearch) {
+      list.push({
+        key: "savedSearchId",
+        label: `Queue: ${activeSavedSearch.name}`,
+        onRemove: () => removeUrlParam("savedSearchId"),
+      });
+    }
+    if (statusFilter !== "all") {
+      list.push({
+        key: "status",
+        label: `Status: ${PERMIT_STATUS_BADGE[statusFilter].label}`,
+        onRemove: () => {
+          setStatusFilter("all");
+          removeUrlParam("status");
+        },
+      });
+    }
+    if (statusesParam) {
+      list.push({
+        key: "statuses",
+        label: `Statuses: ${statusesParam}`,
+        onRemove: () => {
+          setStatusesParam(null);
+          removeUrlParam("statuses");
+        },
+      });
+    }
+    if (subtypeFilter !== "all") {
+      const sub = subtypes.find((s) => s.id === subtypeFilter);
+      list.push({
+        key: "subtype",
+        label: `Subtype: ${sub?.name ?? subtypeFilter}`,
+        onRemove: () => {
+          setSubtypeFilter("all");
+          removeUrlParam("permit_subtype_id");
+        },
+      });
+    }
+    if (unpaidRequiredOnly) {
+      list.push({
+        key: "unpaid",
+        label: "Unpaid Required Fees",
+        onRemove: () => {
+          setUnpaidRequiredOnly(false);
+          removeUrlParam("unpaid_required");
+        },
+      });
+    }
+    if (debouncedSearch) {
+      list.push({
+        key: "search",
+        label: `Search: "${debouncedSearch}"`,
+        onRemove: () => {
+          setSearchInput("");
+          setDebouncedSearch("");
+          removeUrlParam("search");
+        },
+      });
+    }
+    return list;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    activeSavedSearch,
+    statusFilter,
+    statusesParam,
+    subtypeFilter,
+    subtypes,
+    unpaidRequiredOnly,
+    debouncedSearch,
+    searchParams,
+  ]);
+
+  const currentFilterConfig = useMemo<SavedSearchFilterConfig>(() => {
+    const cfg: SavedSearchFilterConfig = {};
+    if (statusFilter !== "all") cfg.status = [statusFilter];
+    else if (statusesParam) cfg.status = statusesParam.split(",").filter(Boolean);
+    if (subtypeFilter !== "all") cfg.permit_subtype_id = subtypeFilter;
+    if (unpaidRequiredOnly) cfg.unpaid_required = true;
+    if (debouncedSearch) cfg.search = debouncedSearch;
+    return cfg;
+  }, [
+    statusFilter,
+    statusesParam,
+    subtypeFilter,
+    unpaidRequiredOnly,
+    debouncedSearch,
+  ]);
+
+  const handleSaveQueue = async (input: SavedSearchInput) => {
+    await createSavedSearch(input);
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ["dashboard", "permits"] }),
+      qc.invalidateQueries({ queryKey: ["saved-searches", "permits"] }),
+    ]);
+    notify("success", `Saved queue "${input.name}".`);
+  };
+
+  if (!authUser) return null;
+
+  const startRow = totalPermits === 0 ? 0 : offset + 1;
+  const endRow = Math.min(offset + permits.length, totalPermits);
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+      <FilterChipsBar
+        dashboardLabel="Permits Dashboard"
+        onBackToDashboard={() => navigate("/permits")}
+        chips={chips}
+        onClearAll={clearAllFilters}
+        onSaveSearch={
+          activeTab === "permits" ? () => setSaveModalOpen(true) : undefined
+        }
+      />
+
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">
@@ -502,7 +760,7 @@ export function PermitsView({
           <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1">
             <button
               type="button"
-              onClick={() => setActiveTab("permits")}
+              onClick={() => setTab("permits")}
               className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
                 activeTab === "permits"
                   ? "bg-white text-slate-900 shadow-sm"
@@ -510,11 +768,11 @@ export function PermitsView({
               }`}
             >
               <FileText className="h-3.5 w-3.5" />
-              Permits ({permits.length})
+              Permits ({totalPermits})
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab("parties")}
+              onClick={() => setTab("parties")}
               className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
                 activeTab === "parties"
                   ? "bg-white text-slate-900 shadow-sm"
@@ -522,13 +780,23 @@ export function PermitsView({
               }`}
             >
               <Users className="h-3.5 w-3.5" />
-              Parties &amp; Licenses ({people.length})
+              Parties &amp; Licenses
             </button>
           </div>
 
           <button
             type="button"
-            onClick={() => void loadWorkspaceData()}
+            onClick={() => {
+              if (activeTab === "parties") {
+                void Promise.all([
+                  refetchPeople(),
+                  refetchLicenses(),
+                  refetchPersonLicenses(),
+                ]);
+              } else {
+                void loadPermits();
+              }
+            }}
             disabled={loading}
             className="ui-btn-secondary px-3 py-1.5 text-xs"
           >
@@ -560,12 +828,18 @@ export function PermitsView({
           licenses={licenses}
           personLicenses={personLicenses}
           canManage={canManagePermits}
-          onRefresh={loadWorkspaceData}
-          onNotify={onNotify}
+          onRefresh={async () => {
+            await Promise.all([
+              refetchPeople(),
+              refetchLicenses(),
+              refetchPersonLicenses(),
+            ]);
+          }}
+          onNotify={notify}
         />
       ) : (
         <div className="grid gap-6 lg:grid-cols-[360px_1fr]">
-          {/* Left: Searchable Permit Directory */}
+          {/* Left: Server-Filtered Paginated Permit Directory */}
           <aside className="space-y-3">
             <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
               <div className="relative">
@@ -581,9 +855,11 @@ export function PermitsView({
               <div className="grid grid-cols-2 gap-2">
                 <select
                   value={statusFilter}
-                  onChange={(e) =>
-                    setStatusFilter(e.target.value as PermitStatus | "all")
-                  }
+                  onChange={(e) => {
+                    setStatusesParam(null);
+                    setStatusFilter(e.target.value as PermitStatus | "all");
+                    setOffset(0);
+                  }}
                   className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700"
                 >
                   <option value="all">All Statuses</option>
@@ -595,7 +871,10 @@ export function PermitsView({
                 </select>
                 <select
                   value={subtypeFilter}
-                  onChange={(e) => setSubtypeFilter(e.target.value)}
+                  onChange={(e) => {
+                    setSubtypeFilter(e.target.value);
+                    setOffset(0);
+                  }}
                   className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700"
                 >
                   <option value="all">All Subtypes</option>
@@ -608,8 +887,8 @@ export function PermitsView({
               </div>
             </div>
 
-            <div className="max-h-[70vh] space-y-2 overflow-y-auto pr-0.5">
-              {filteredPermits.map((p) => {
+            <div className="max-h-[65vh] space-y-2 overflow-y-auto pr-0.5">
+              {permits.map((p) => {
                 const badge = PERMIT_STATUS_BADGE[p.status];
                 const isSelected = p.id === selectedPermitId;
                 return (
@@ -662,12 +941,40 @@ export function PermitsView({
                 );
               })}
 
-              {!loading && filteredPermits.length === 0 && (
+              {!loading && permits.length === 0 && (
                 <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-500">
                   No permits match the active filters.
                 </div>
               )}
             </div>
+
+            {totalPermits > PAGE_SIZE && (
+              <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+                <span>
+                  {startRow}–{endRow} of {totalPermits}
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={offset === 0 || loading}
+                    onClick={() =>
+                      setOffset((prev) => Math.max(0, prev - PAGE_SIZE))
+                    }
+                    className="rounded border border-slate-200 p-1 hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={offset + PAGE_SIZE >= totalPermits || loading}
+                    onClick={() => setOffset((prev) => prev + PAGE_SIZE)}
+                    className="rounded border border-slate-200 p-1 hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
           </aside>
 
           {/* Right: Selected Permit Workspace */}
@@ -682,7 +989,6 @@ export function PermitsView({
               </div>
             ) : (
               <div className="space-y-5">
-                {/* Summary Header */}
                 <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
                   <div className="flex flex-wrap items-start justify-between gap-4">
                     <div>
@@ -784,7 +1090,6 @@ export function PermitsView({
                     </div>
                   )}
 
-                  {/* Site Geocoding + Optional Asset Link */}
                   <div className="ui-panel mt-4 grid gap-4 p-3.5 sm:grid-cols-2">
                     <div>
                       <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ui-ink-secondary)]">
@@ -827,7 +1132,7 @@ export function PermitsView({
                           <button
                             type="button"
                             onClick={() =>
-                              onLocateAssetOnMap(selectedPermit.asset_id!)
+                              navigate(`/map?assetId=${selectedPermit.asset_id}`)
                             }
                             className="font-medium text-sky-700 underline hover:text-sky-900"
                           >
@@ -1156,7 +1461,6 @@ export function PermitsView({
                   </div>
 
                   <div className="grid gap-5 md:grid-cols-2">
-                    {/* Fees List */}
                     <div className="space-y-2">
                       <div className="text-xs font-semibold text-slate-700">
                         Assessed Fees ({selectedPermit.fees.length})
@@ -1234,7 +1538,6 @@ export function PermitsView({
                       )}
                     </div>
 
-                    {/* Payments List */}
                     <div className="space-y-2">
                       <div className="text-xs font-semibold text-slate-700">
                         Payments ({selectedPermit.payments.length})
@@ -1330,9 +1633,19 @@ export function PermitsView({
         mode={formMode}
         initialPermit={formMode === "edit" ? selectedPermit : null}
         subtypes={subtypes}
-        assets={assets}
+        assets={assetLookup}
         onClose={() => setFormOpen(false)}
         onSave={handleSavePermitModal}
+      />
+
+      <SaveSearchModal
+        open={saveModalOpen}
+        module="permits"
+        entityType="permits"
+        filterConfig={currentFilterConfig}
+        canPublishShared={canPublishShared}
+        onClose={() => setSaveModalOpen(false)}
+        onSave={handleSaveQueue}
       />
     </div>
   );

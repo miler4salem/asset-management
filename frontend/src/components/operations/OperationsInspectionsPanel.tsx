@@ -6,6 +6,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CalendarClock,
@@ -19,18 +20,21 @@ import {
   Search,
   Sparkles,
   Trash2,
+  UserCheck,
   Wrench,
   X,
 } from "lucide-react";
+import { fetchUsersLookup } from "../../api/dashboard";
 import {
   createAssetInspection,
   deleteInspection,
+  fetchAssetsLookup,
   fetchInspections,
   updateInspection,
 } from "../../api/gis";
 import type { AuthUser } from "../../types/admin";
+import type { SavedSearchFilterConfig } from "../../types/dashboard";
 import type {
-  AssetSummary,
   Inspection,
   InspectionListParams,
   InspectionResultCode,
@@ -61,15 +65,23 @@ const STATUS_TABS: Array<{ id: "all" | InspectionStatus; label: string }> = [
   { id: "cancelled", label: "Cancelled" },
 ];
 
-interface OfficeInspectionsPanelProps {
+interface OperationsInspectionsPanelProps {
   currentUser: AuthUser;
-  assetOptions: AssetSummary[];
+  activeDomainId: string | null;
   resultCodes: InspectionResultCode[];
   scopedAssetId: string | null;
   scopedAssetLabel: string | null;
+  savedSearchId?: string | null;
+  initialStatus?: "all" | InspectionStatus;
+  initialStatuses?: string | null;
+  initialOverdue?: boolean;
+  initialAssignedTo?: string;
+  initialSearch?: string;
   autoOpenFormNonce: number;
   refreshKey: number;
   onClearScopedAsset: () => void;
+  onResetAllFilters?: () => void;
+  onFilterStateChange?: (cfg: SavedSearchFilterConfig) => void;
   onLocateOnMap: (assetId: string) => void;
   onCreateFollowUpWorkOrder: (
     asset: { id: string; label: string },
@@ -79,41 +91,51 @@ interface OfficeInspectionsPanelProps {
   onNotify: (kind: "success" | "error", text: string) => void;
 }
 
-export function OfficeInspectionsPanel({
+export function OperationsInspectionsPanel({
   currentUser,
-  assetOptions,
+  activeDomainId,
   resultCodes,
   scopedAssetId,
   scopedAssetLabel,
+  savedSearchId = null,
+  initialStatus = "all",
+  initialStatuses = null,
+  initialOverdue = false,
+  initialAssignedTo = "",
+  initialSearch = "",
   autoOpenFormNonce,
   refreshKey,
   onClearScopedAsset,
+  onResetAllFilters,
+  onFilterStateChange,
   onLocateOnMap,
   onCreateFollowUpWorkOrder,
   onMutated,
   onNotify,
-}: OfficeInspectionsPanelProps) {
+}: OperationsInspectionsPanelProps) {
   const canCreateInspections =
     currentUser.permissions.includes("inspections:create");
   const canManageWorkOrders =
     currentUser.permissions.includes("work_orders:manage");
 
-  // Search & filter state
   const [statusFilter, setStatusFilter] = useState<"all" | InspectionStatus>(
-    "all",
+    initialStatus,
   );
-  const [searchInput, setSearchInput] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [statusesParam, setStatusesParam] = useState<string | null>(
+    initialStatuses,
+  );
+  const [overdueOnly, setOverdueOnly] = useState(initialOverdue);
+  const [assignedToFilter, setAssignedToFilter] = useState(initialAssignedTo);
+  const [searchInput, setSearchInput] = useState(initialSearch);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialSearch.trim());
   const [scoreBucket, setScoreBucket] = useState<ScoreBucket>("all");
   const [offset, setOffset] = useState(0);
 
-  // List state
   const [items, setItems] = useState<Inspection[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  // Complete / Log Inspection form state
   const [formOpen, setFormOpen] = useState(false);
   const [completingInspection, setCompletingInspection] =
     useState<Inspection | null>(null);
@@ -121,12 +143,44 @@ export function OfficeInspectionsPanel({
   const [selectedAssetId, setSelectedAssetId] = useState("");
   const [score, setScore] = useState<number>(4);
   const [inspectorName, setInspectorName] = useState("");
+  const [assignedUserId, setAssignedUserId] = useState("");
   const [inspectedAtLocal, setInspectedAtLocal] = useState("");
   const [resultCodeId, setResultCodeId] = useState("");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
 
   const listReqIdRef = useRef(0);
+
+  // Sync external URL filter changes
+  useEffect(() => {
+    setStatusFilter(initialStatus);
+    setStatusesParam(initialStatuses);
+    setOverdueOnly(initialOverdue);
+    setAssignedToFilter(initialAssignedTo);
+    setSearchInput(initialSearch);
+    setDebouncedSearch(initialSearch.trim());
+    setOffset(0);
+  }, [
+    savedSearchId,
+    initialStatus,
+    initialStatuses,
+    initialOverdue,
+    initialAssignedTo,
+    initialSearch,
+  ]);
+
+  // Lazy-load lightweight asset & user lookup only when the form or filter needs them
+  const { data: assetOptions = [] } = useQuery({
+    queryKey: ["assets", "lookup", activeDomainId],
+    queryFn: () => fetchAssetsLookup(undefined, 250),
+    enabled: formOpen,
+  });
+
+  const { data: userOptions = [] } = useQuery({
+    queryKey: ["users", "lookup", activeDomainId],
+    queryFn: fetchUsersLookup,
+    enabled: formOpen || Boolean(assignedToFilter),
+  });
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -147,17 +201,16 @@ export function OfficeInspectionsPanel({
     setCompletingInspection(null);
     setScore(4);
     setInspectorName("");
+    setAssignedUserId(currentUser.id);
     setInspectedAtLocal("");
     setResultCodeId("");
     setNotes("");
     setAssetSearchFilter("");
     if (scopedAssetId) {
       setSelectedAssetId(scopedAssetId);
-    } else if (!selectedAssetId && assetOptions[0]) {
-      setSelectedAssetId(assetOptions[0].id);
     }
     setFormOpen(true);
-  }, [scopedAssetId, selectedAssetId, assetOptions]);
+  }, [scopedAssetId, currentUser.id]);
 
   const openCompleteScheduledForm = (insp: Inspection) => {
     setCompletingInspection(insp);
@@ -166,6 +219,7 @@ export function OfficeInspectionsPanel({
     setInspectorName(
       insp.inspector_name === "Unassigned" ? "" : insp.inspector_name,
     );
+    setAssignedUserId(insp.assigned_user_id ?? currentUser.id);
     setInspectedAtLocal("");
     setResultCodeId(insp.result_code_id ?? "");
     setNotes(insp.notes ?? "");
@@ -184,12 +238,41 @@ export function OfficeInspectionsPanel({
     }
   }, [assetOptions, selectedAssetId, scopedAssetId]);
 
+  // Keep parent informed of current filter config for "Save Queue"
+  useEffect(() => {
+    if (!onFilterStateChange) return;
+    const cfg: SavedSearchFilterConfig = {};
+    if (statusFilter !== "all") {
+      cfg.status = [statusFilter];
+    } else if (statusesParam) {
+      cfg.status = statusesParam.split(",").filter(Boolean);
+    }
+    if (overdueOnly) cfg.overdue = true;
+    if (assignedToFilter) cfg.assigned_to = assignedToFilter;
+    if (debouncedSearch) cfg.search = debouncedSearch;
+    onFilterStateChange(cfg);
+  }, [
+    statusFilter,
+    statusesParam,
+    overdueOnly,
+    assignedToFilter,
+    debouncedSearch,
+    onFilterStateChange,
+  ]);
+
   const activeFilters = useMemo<InspectionListParams>(() => {
     const params: InspectionListParams = {
       limit: PAGE_SIZE,
       offset,
     };
-    if (statusFilter !== "all") params.status = statusFilter;
+    if (savedSearchId) params.saved_search_id = savedSearchId;
+    if (statusFilter !== "all") {
+      params.status = statusFilter;
+    } else if (statusesParam) {
+      params.statuses = statusesParam;
+    }
+    if (overdueOnly) params.overdue = true;
+    if (assignedToFilter) params.assigned_to = assignedToFilter;
     if (scopedAssetId) params.asset_id = scopedAssetId;
     if (scoreBucket === "poor") {
       params.min_score = 1;
@@ -203,7 +286,17 @@ export function OfficeInspectionsPanel({
     }
     if (debouncedSearch) params.search = debouncedSearch;
     return params;
-  }, [offset, statusFilter, scopedAssetId, scoreBucket, debouncedSearch]);
+  }, [
+    offset,
+    savedSearchId,
+    statusFilter,
+    statusesParam,
+    overdueOnly,
+    assignedToFilter,
+    scopedAssetId,
+    scoreBucket,
+    debouncedSearch,
+  ]);
 
   const loadInspections = useCallback(async () => {
     const reqId = ++listReqIdRef.current;
@@ -271,6 +364,7 @@ export function OfficeInspectionsPanel({
             status: "completed",
             condition_score: score,
             inspector_name: inspectorName.trim() || null,
+            assigned_user_id: assignedUserId || null,
             notes: notes.trim() || null,
             inspected_at: isoInspectedAt,
             result_code_id: resultCodeId || null,
@@ -279,6 +373,7 @@ export function OfficeInspectionsPanel({
             status: "completed",
             condition_score: score,
             inspector_name: inspectorName.trim() || null,
+            assigned_user_id: assignedUserId || null,
             notes: notes.trim() || null,
             inspected_at: isoInspectedAt,
             result_code_id: resultCodeId || null,
@@ -334,6 +429,9 @@ export function OfficeInspectionsPanel({
 
   const handleResetFilters = () => {
     setStatusFilter("all");
+    setStatusesParam(null);
+    setOverdueOnly(false);
+    setAssignedToFilter("");
     setSearchInput("");
     setDebouncedSearch("");
     setScoreBucket("all");
@@ -341,6 +439,7 @@ export function OfficeInspectionsPanel({
     if (scopedAssetId) {
       onClearScopedAsset();
     }
+    onResetAllFilters?.();
   };
 
   const startRow = total === 0 ? 0 : offset + 1;
@@ -348,7 +447,6 @@ export function OfficeInspectionsPanel({
 
   return (
     <div className="space-y-4">
-      {/* Collapsible Complete Inspection Form */}
       {canCreateInspections && formOpen && (
         <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
           <div className="mb-4 flex items-center justify-between border-b border-slate-100 pb-3">
@@ -448,7 +546,7 @@ export function OfficeInspectionsPanel({
               </div>
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-3">
+            <div className="grid gap-4 sm:grid-cols-4">
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-700">
                   Result Code (Automation)
@@ -465,6 +563,24 @@ export function OfficeInspectionsPanel({
                       {rc.auto_create_inspection && rc.followup_interval_days
                         ? ` (+${rc.followup_interval_days}d follow-up)`
                         : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Assigned User
+                </label>
+                <select
+                  value={assignedUserId}
+                  onChange={(e) => setAssignedUserId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                >
+                  <option value="">Unassigned</option>
+                  {userOptions.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.full_name}
                     </option>
                   ))}
                 </select>
@@ -555,7 +671,6 @@ export function OfficeInspectionsPanel({
         </section>
       )}
 
-      {/* Search & History Table */}
       <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 px-6 py-5">
           <div>
@@ -580,27 +695,61 @@ export function OfficeInspectionsPanel({
         </div>
 
         <div className="space-y-3 border-b border-slate-100 bg-slate-50/60 px-6 py-3.5">
-          <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-0.5">
-            {STATUS_TABS.map((tab) => {
-              const active = statusFilter === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    setStatusFilter(tab.id);
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-0.5">
+              {STATUS_TABS.map((tab) => {
+                const active = statusFilter === tab.id && !statusesParam;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setStatusesParam(null);
+                      setStatusFilter(tab.id);
+                      setOffset(0);
+                    }}
+                    className={`rounded-md px-3 py-1 text-xs font-medium transition ${
+                      active
+                        ? "bg-slate-900 text-white"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setAssignedToFilter((prev) => (prev === "me" ? "" : "me"));
+                  setOffset(0);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                  assignedToFilter === "me"
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                <UserCheck className="h-3.5 w-3.5" />
+                Assigned to Me
+              </button>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={overdueOnly}
+                  onChange={(e) => {
+                    setOverdueOnly(e.target.checked);
                     setOffset(0);
                   }}
-                  className={`rounded-md px-3 py-1 text-xs font-medium transition ${
-                    active
-                      ? "bg-slate-900 text-white"
-                      : "text-slate-600 hover:text-slate-900"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
+                  className="h-3.5 w-3.5 rounded border-slate-300"
+                />
+                Overdue Only
+              </label>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -720,11 +869,19 @@ export function OfficeInspectionsPanel({
 
                     <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
                       <span>
-                        Assignee / Inspector:{" "}
+                        Inspector:{" "}
                         <span className="font-medium text-slate-700">
                           {insp.inspector_name}
                         </span>
                       </span>
+                      {insp.assigned_user_name && (
+                        <span>
+                          Assigned:{" "}
+                          <span className="font-medium text-slate-700">
+                            {insp.assigned_user_name}
+                          </span>
+                        </span>
+                      )}
                       {insp.inspected_at ? (
                         <span>
                           Completed: {formatDateTime(insp.inspected_at)}

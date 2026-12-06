@@ -15,6 +15,10 @@ from app.schemas import (
     WorkOrderStatusLiteral,
     WorkOrderUpdate,
 )
+from app.services.saved_search_filters import (
+    build_entity_filter_clauses,
+    load_saved_search_filter,
+)
 
 router = APIRouter(prefix="/api/work-orders", tags=["Work Orders"])
 
@@ -29,6 +33,8 @@ _WORK_ORDER_SELECT = """
         w.inspection_id,
         w.schedule_id,
         ms.name AS schedule_name,
+        w.assigned_user_id,
+        au.full_name AS assigned_user_name,
         w.title,
         w.description,
         w.priority,
@@ -37,15 +43,20 @@ _WORK_ORDER_SELECT = """
         w.due_date,
         (w.due_date IS NOT NULL AND w.due_date < CURRENT_DATE AND w.status IN ('open', 'in_progress')) AS is_overdue,
         w.completed_at,
+        w.site_address,
+        w.longitude,
+        w.latitude,
         w.created_at,
         w.updated_at
     FROM public.work_orders AS w
-    JOIN gis.assets AS a
+    LEFT JOIN gis.assets AS a
         ON a.id = w.asset_id
-    JOIN gis.asset_types AS at
+    LEFT JOIN gis.asset_types AS at
         ON at.id = a.asset_type_id
     LEFT JOIN public.maintenance_schedules AS ms
         ON ms.id = w.schedule_id
+    LEFT JOIN public.users AS au
+        ON au.id = w.assigned_user_id
 """
 
 
@@ -69,8 +80,13 @@ def _fetch_work_order_by_id(
 def _validate_inspection_for_asset(
     cur: psycopg.Cursor[Any],
     inspection_id: UUID,
-    asset_id: UUID,
+    asset_id: UUID | None,
 ) -> None:
+    if asset_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot link an inspection to a non-asset work order",
+        )
     cur.execute(
         "SELECT asset_id FROM public.inspections WHERE id = %s;",
         (inspection_id,),
@@ -88,39 +104,96 @@ def _validate_inspection_for_asset(
         )
 
 
+def _validate_user_exists(cur: psycopg.Cursor[Any], user_id: UUID) -> None:
+    cur.execute("SELECT 1 FROM public.users WHERE id = %s;", (user_id,))
+    if cur.fetchone() is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Assigned user not found",
+        )
+
+
 @router.get("", response_model=WorkOrderListOut)
 def list_work_orders(
+    saved_search_id: UUID | None = Query(None, description="Apply a saved search filter"),
     status_filter: WorkOrderStatusLiteral | None = Query(
         None, alias="status", description="open, in_progress, completed, cancelled"
     ),
+    statuses: str | None = Query(None, description="Comma-separated work order statuses"),
     priority: WorkOrderPriorityLiteral | None = Query(
         None, description="low, medium, high, critical"
     ),
+    priorities: str | None = Query(None, description="Comma-separated priorities"),
     asset_id: UUID | None = Query(None, description="Filter by asset UUID"),
+    has_asset: bool | None = Query(None, description="Filter asset-linked vs non-asset work orders"),
+    assigned_to: str | None = Query(None, description="'me', 'unassigned', or user UUID"),
     overdue: bool | None = Query(None, description="Filter to overdue open/in_progress work orders"),
     search: str | None = Query(
-        None, description="Search by title, description, asset tag, or asset name"
+        None, description="Search by title, description, address, asset tag, or asset name"
     ),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
-    _current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user),
     conn: psycopg.Connection = Depends(get_db),
 ) -> WorkOrderListOut:
-    """Return a paginated, filterable list of work orders."""
+    """Return a paginated, filterable list of asset-linked and general work orders."""
     clauses: list[str] = []
     params: list[Any] = []
+
+    with conn.cursor() as cur:
+        if saved_search_id is not None:
+            cfg = load_saved_search_filter(cur, saved_search_id, "work_orders")
+            ss_clauses, ss_params = build_entity_filter_clauses(
+                "work_orders", cfg, current_user.id
+            )
+            clauses.extend(ss_clauses)
+            params.extend(ss_params)
 
     if status_filter is not None:
         clauses.append("w.status = %s")
         params.append(status_filter)
+    elif statuses and statuses.strip():
+        allowed = {"open", "in_progress", "completed", "cancelled"}
+        parsed = [s.strip() for s in statuses.split(",") if s.strip() in allowed]
+        if parsed:
+            clauses.append("w.status = ANY(%s)")
+            params.append(parsed)
 
     if priority is not None:
         clauses.append("w.priority = %s")
         params.append(priority)
+    elif priorities and priorities.strip():
+        allowed_p = {"low", "medium", "high", "critical"}
+        parsed_p = [p.strip() for p in priorities.split(",") if p.strip() in allowed_p]
+        if parsed_p:
+            clauses.append("w.priority = ANY(%s)")
+            params.append(parsed_p)
 
     if asset_id is not None:
         clauses.append("w.asset_id = %s")
         params.append(asset_id)
+
+    if has_asset is True:
+        clauses.append("w.asset_id IS NOT NULL")
+    elif has_asset is False:
+        clauses.append("w.asset_id IS NULL")
+
+    if assigned_to and assigned_to.strip():
+        cleaned_assigned = assigned_to.strip()
+        if cleaned_assigned == "me":
+            clauses.append("w.assigned_user_id = %s")
+            params.append(current_user.id)
+        elif cleaned_assigned == "unassigned":
+            clauses.append("w.assigned_user_id IS NULL")
+        else:
+            try:
+                clauses.append("w.assigned_user_id = %s")
+                params.append(UUID(cleaned_assigned))
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Invalid assigned_to value",
+                ) from exc
 
     if overdue is True:
         clauses.append(
@@ -134,16 +207,16 @@ def list_work_orders(
     if search and search.strip():
         pattern = f"%{search.strip()}%"
         clauses.append(
-            "(w.title ILIKE %s OR COALESCE(w.description, '') ILIKE %s OR a.asset_tag ILIKE %s OR a.name ILIKE %s)"
+            "(w.title ILIKE %s OR COALESCE(w.description, '') ILIKE %s OR COALESCE(w.site_address, '') ILIKE %s OR COALESCE(a.asset_tag, '') ILIKE %s OR COALESCE(a.name, '') ILIKE %s)"
         )
-        params.extend([pattern, pattern, pattern, pattern])
+        params.extend([pattern, pattern, pattern, pattern, pattern])
 
     where_sql = " AND ".join(clauses) if clauses else "TRUE"
 
     count_query = f"""
         SELECT COUNT(*)::int AS total
         FROM public.work_orders AS w
-        JOIN gis.assets AS a
+        LEFT JOIN gis.assets AS a
             ON a.id = w.asset_id
         WHERE {where_sql};
     """
@@ -202,37 +275,45 @@ def create_work_order(
     _current_user: CurrentUser = Depends(require_permission("work_orders:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> WorkOrderOut:
-    """Create a maintenance work order for an existing spatial asset."""
+    """Create a maintenance work order (asset-linked or standalone location/facility task)."""
     try:
         with conn.cursor() as cur:
             enforce_row_limit(cur, "work_orders", MAX_WORK_ORDERS, "work orders")
-            cur.execute(
-                "SELECT 1 FROM gis.assets WHERE id = %s;",
-                (payload.asset_id,),
-            )
-            if cur.fetchone() is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Asset not found",
+            if payload.asset_id is not None:
+                cur.execute(
+                    "SELECT 1 FROM gis.assets WHERE id = %s;",
+                    (payload.asset_id,),
                 )
+                if cur.fetchone() is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Asset not found",
+                    )
 
             if payload.inspection_id is not None:
                 _validate_inspection_for_asset(
                     cur, payload.inspection_id, payload.asset_id
                 )
 
+            if payload.assigned_user_id is not None:
+                _validate_user_exists(cur, payload.assigned_user_id)
+
             cur.execute(
                 """
                 INSERT INTO public.work_orders (
                     asset_id,
                     inspection_id,
+                    assigned_user_id,
                     title,
                     description,
                     priority,
                     status,
                     estimated_cost,
                     due_date,
-                    completed_at
+                    completed_at,
+                    site_address,
+                    longitude,
+                    latitude
                 )
                 VALUES (
                     %s,
@@ -243,13 +324,18 @@ def create_work_order(
                     %s,
                     %s,
                     %s,
-                    CASE WHEN %s = 'completed' THEN now() ELSE NULL END
+                    %s,
+                    CASE WHEN %s = 'completed' THEN now() ELSE NULL END,
+                    %s,
+                    %s,
+                    %s
                 )
                 RETURNING id;
                 """,
                 (
                     payload.asset_id,
                     payload.inspection_id,
+                    payload.assigned_user_id,
                     payload.title,
                     payload.description,
                     payload.priority,
@@ -257,15 +343,19 @@ def create_work_order(
                     payload.estimated_cost,
                     payload.due_date,
                     payload.status,
+                    payload.site_address,
+                    payload.longitude,
+                    payload.latitude,
                 ),
             )
             inserted = cur.fetchone()
+        result = _fetch_work_order_by_id(conn, inserted["id"])
         conn.commit()
     except HTTPException:
         conn.rollback()
         raise
 
-    return _fetch_work_order_by_id(conn, inserted["id"])
+    return result
 
 
 @router.patch("/{work_order_id}", response_model=WorkOrderOut)
@@ -275,20 +365,46 @@ def update_work_order(
     _current_user: CurrentUser = Depends(require_permission("work_orders:manage")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> WorkOrderOut:
-    """Partially update a work order's status, priority, schedule, or notes."""
+    """Partially update a work order's status, priority, assignee, location, or notes."""
     existing = _fetch_work_order_by_id(conn, work_order_id)
+
+    effective_asset_id = (
+        payload.asset_id if "asset_id" in payload.model_fields_set else existing.asset_id
+    )
 
     assignments: list[str] = []
     params: list[Any] = []
+
+    if "asset_id" in payload.model_fields_set:
+        if payload.asset_id is not None:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT 1 FROM gis.assets WHERE id = %s;",
+                    (payload.asset_id,),
+                )
+                if cur.fetchone() is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Asset not found",
+                    )
+        assignments.append("asset_id = %s")
+        params.append(payload.asset_id)
 
     if "inspection_id" in payload.model_fields_set:
         if payload.inspection_id is not None:
             with conn.cursor() as cur:
                 _validate_inspection_for_asset(
-                    cur, payload.inspection_id, existing.asset_id
+                    cur, payload.inspection_id, effective_asset_id
                 )
         assignments.append("inspection_id = %s")
         params.append(payload.inspection_id)
+
+    if "assigned_user_id" in payload.model_fields_set:
+        if payload.assigned_user_id is not None:
+            with conn.cursor() as cur:
+                _validate_user_exists(cur, payload.assigned_user_id)
+        assignments.append("assigned_user_id = %s")
+        params.append(payload.assigned_user_id)
 
     if "title" in payload.model_fields_set and payload.title is not None:
         assignments.append("title = %s")
@@ -309,6 +425,17 @@ def update_work_order(
     if "due_date" in payload.model_fields_set:
         assignments.append("due_date = %s")
         params.append(payload.due_date)
+
+    if "site_address" in payload.model_fields_set:
+        assignments.append("site_address = %s")
+        params.append(payload.site_address)
+
+    if "longitude" in payload.model_fields_set:
+        assignments.append("longitude = %s")
+        params.append(payload.longitude)
+    if "latitude" in payload.model_fields_set:
+        assignments.append("latitude = %s")
+        params.append(payload.latitude)
 
     status_changed = "status" in payload.model_fields_set and payload.status is not None
     if status_changed and payload.status is not None:
@@ -332,9 +459,9 @@ def update_work_order(
             f"UPDATE public.work_orders SET {', '.join(assignments)} WHERE id = %s;",
             [*params, work_order_id],
         )
+    result = _fetch_work_order_by_id(conn, work_order_id)
     conn.commit()
-
-    return _fetch_work_order_by_id(conn, work_order_id)
+    return result
 
 
 @router.delete("/{work_order_id}", status_code=status.HTTP_204_NO_CONTENT)

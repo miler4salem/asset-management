@@ -35,6 +35,12 @@ function normalizeUserPayload(input: UserInput): UserInput {
     is_active: input.is_active,
     role_ids: Array.from(new Set(input.role_ids)),
   };
+  if (input.domain_ids !== undefined) {
+    base.domain_ids = Array.from(new Set(input.domain_ids));
+  }
+  if (input.default_domain_id !== undefined) {
+    base.default_domain_id = input.default_domain_id;
+  }
   if (input.password && input.password.trim()) {
     base.password = input.password;
   }
@@ -145,6 +151,21 @@ export async function assignUserRoles(
   return apiRequest<User>(`/api/users/${userId}/roles`, {
     method: "PUT",
     body: JSON.stringify({ role_ids: Array.from(new Set(roleIds)) }),
+    timeoutMs: ADMIN_TIMEOUT_MS,
+  });
+}
+
+export async function assignUserDomains(
+  userId: string,
+  domainIds: string[],
+  defaultDomainId?: string | null,
+): Promise<User> {
+  return apiRequest<User>(`/api/users/${userId}/domains`, {
+    method: "PUT",
+    body: JSON.stringify({
+      domain_ids: Array.from(new Set(domainIds)),
+      default_domain_id: defaultDomainId ?? null,
+    }),
     timeoutMs: ADMIN_TIMEOUT_MS,
   });
 }

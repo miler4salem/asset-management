@@ -141,6 +141,13 @@ export interface UserRoleSummary {
   name: string;
 }
 
+export interface UserDomain {
+  id: string;
+  code: string;
+  name: string;
+  is_default: boolean;
+}
+
 export interface User {
   id: string;
   full_name: string;
@@ -148,6 +155,9 @@ export interface User {
   is_active: boolean;
   role_ids: string[];
   roles?: UserRoleSummary[];
+  domain_ids?: string[];
+  domains?: UserDomain[];
+  default_domain_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -157,6 +167,8 @@ export interface UserInput {
   email: string;
   is_active: boolean;
   role_ids: string[];
+  domain_ids?: string[];
+  default_domain_id?: string | null;
   password?: string;
 }
 
@@ -168,6 +180,10 @@ export interface AuthUser {
   role_ids: string[];
   roles: UserRoleSummary[];
   permissions: PermissionKey[];
+  domains: UserDomain[];
+  default_domain_id: string | null;
+  active_domain_id: string | null;
+  active_domain: UserDomain | null;
 }
 
 export interface LoginResponse {

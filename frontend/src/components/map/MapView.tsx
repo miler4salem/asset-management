@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Crosshair,
   Download,
@@ -23,6 +24,8 @@ import type {
 } from "maplibre-gl";
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import "maplibre-gl/dist/maplibre-gl.css";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { fetchAssetTypes } from "../../api/admin";
 import {
   createAsset,
   deleteAsset,
@@ -33,13 +36,13 @@ import {
   fetchNearbyAssets,
   updateAsset,
 } from "../../api/gis";
-import { fetchPermitsGeoJson } from "../../api/permitting";
+import { fetchPermitDetail, fetchPermitsGeoJson } from "../../api/permitting";
 import {
   buildRoanokeBasemapStyle,
   type BasemapTheme,
 } from "../../config/basemapStyle";
 import { DEFAULT_VIEWPORT } from "../../config/map";
-import type { AssetType, AuthUser } from "../../types/admin";
+import { useAuthDomain } from "../../contexts/AuthDomainContext";
 import type {
   AssetCreateInput,
   AssetDetail,
@@ -48,9 +51,8 @@ import type {
   AssetGeoJsonFeature,
   AssetStatus,
   AssetUpdateInput,
-  MapNavigationTarget,
   MetricsSummary,
-  OfficeSection,
+  OperationsSection,
   TemporaryPermitGraphic,
 } from "../../types/gis";
 import type { PermitGeoJsonCollection } from "../../types/permitting";
@@ -59,22 +61,6 @@ import { AssetDetailDrawer } from "./AssetDetailDrawer";
 import { AssetFormModal } from "./AssetFormModal";
 
 maplibregl.setWorkerUrl(maplibreWorkerUrl);
-
-interface MapViewProps {
-  assetTypes: AssetType[];
-  currentUser: AuthUser;
-  appTheme?: "dark" | "light";
-  focusTarget?: MapNavigationTarget | null;
-  onOpenInOffice: (target: {
-    section: OfficeSection;
-    assetId: string;
-    assetLabel: string;
-    action?: "log-inspection" | "create-work-order";
-  }) => void;
-  onOpenPermitInPermits?: (permitId: string) => void;
-  onNotify: (kind: "success" | "error", text: string) => void;
-  onRefreshAssetTypes: () => Promise<void>;
-}
 
 type ColorMode = "type" | "condition";
 type InteractionMode = "inspect" | "place" | "nearby";
@@ -149,18 +135,22 @@ function createCircleFeatureCollection(
   };
 }
 
-export function MapView({
-  assetTypes,
-  currentUser,
-  appTheme = "dark",
-  focusTarget = null,
-  onOpenInOffice,
-  onOpenPermitInPermits,
-  onNotify,
-  onRefreshAssetTypes,
-}: MapViewProps) {
-  const canWriteAssets = currentUser.permissions.includes("assets:write");
-  const canExportData = currentUser.permissions.includes("data:export");
+export function MapView() {
+  const { authUser, activeDomainId, theme, notify } = useAuthDomain();
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const qc = useQueryClient();
+
+  const { data: assetTypes = [] } = useQuery({
+    queryKey: ["asset-types", activeDomainId],
+    queryFn: fetchAssetTypes,
+    enabled: Boolean(authUser),
+  });
+
+  const canWriteAssets =
+    authUser?.permissions.includes("assets:write") ?? false;
+  const canExportData =
+    authUser?.permissions.includes("data:export") ?? false;
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -168,14 +158,14 @@ export function MapView({
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [basemapTheme, setBasemapTheme] = useState<BasemapTheme>(
-    appTheme === "light" ? "street" : "dark",
+    theme === "light" ? "street" : "dark",
   );
   const basemapThemeRef = useRef<BasemapTheme>(basemapTheme);
   basemapThemeRef.current = basemapTheme;
 
   useEffect(() => {
-    setBasemapTheme(appTheme === "light" ? "street" : "dark");
-  }, [appTheme]);
+    setBasemapTheme(theme === "light" ? "street" : "dark");
+  }, [theme]);
   const [colorMode, setColorMode] = useState<ColorMode>("type");
   const [interactionMode, setInteractionMode] =
     useState<InteractionMode>("inspect");
@@ -360,7 +350,7 @@ export function MapView({
       setGeoJson(collection);
     } catch (error) {
       if (reqId !== geoJsonReqIdRef.current) return;
-      onNotify(
+      notify(
         "error",
         error instanceof Error ? error.message : "Failed to load map assets.",
       );
@@ -369,7 +359,7 @@ export function MapView({
         setLoadingMapData(false);
       }
     }
-  }, [activeFilters, onNotify]);
+  }, [activeFilters, activeDomainId, notify]);
 
   const loadMetrics = useCallback(async () => {
     try {
@@ -378,7 +368,7 @@ export function MapView({
     } catch {
       // Non-blocking KPI summary fetch
     }
-  }, []);
+  }, [activeDomainId]);
 
   useEffect(() => {
     void loadGeoJson();
@@ -387,6 +377,24 @@ export function MapView({
   useEffect(() => {
     void loadMetrics();
   }, [loadMetrics]);
+
+  // Reset active selections & temporary layers when switching departments
+  const prevDomainIdRef = useRef<string | null>(activeDomainId);
+  useEffect(() => {
+    if (prevDomainIdRef.current === activeDomainId) return;
+    prevDomainIdRef.current = activeDomainId;
+    setSelectedAssetId(null);
+    setSelectedAsset(null);
+    setActiveTempPermitGraphic(null);
+    setNearbyPoint(null);
+    setNearbyFeatures([]);
+    setOverlayPermitsGeoJson(null);
+    if (showTempPermitsOverlay) {
+      void fetchPermitsGeoJson()
+        .then((collection) => setOverlayPermitsGeoJson(collection))
+        .catch(() => setOverlayPermitsGeoJson(null));
+    }
+  }, [activeDomainId, showTempPermitsOverlay]);
 
   const openAssetById = useCallback(
     async (assetId: string, options?: { flyTo?: boolean }) => {
@@ -406,7 +414,7 @@ export function MapView({
         }
       } catch (error) {
         if (reqId !== detailReqIdRef.current) return;
-        onNotify(
+        notify(
           "error",
           error instanceof Error
             ? error.message
@@ -418,7 +426,7 @@ export function MapView({
         }
       }
     },
-    [onNotify],
+    [notify],
   );
 
   const runNearbyLookup = useCallback(
@@ -441,7 +449,7 @@ export function MapView({
         setNearbyFeatures(result.features);
       } catch (error) {
         if (reqId !== nearbyReqIdRef.current) return;
-        onNotify(
+        notify(
           "error",
           error instanceof Error
             ? error.message
@@ -453,7 +461,7 @@ export function MapView({
         }
       }
     },
-    [onNotify],
+    [notify],
   );
 
   const syncCustomSourcesAndLayers = useCallback((map: maplibregl.Map) => {
@@ -839,25 +847,61 @@ export function MapView({
     };
   }, [openAssetById, runNearbyLookup, syncCustomSourcesAndLayers]);
 
-  // Focus & fly to asset or temporary permit graphic when navigated
+  // Focus & fly to asset or temporary permit graphic from URL query params
+  const urlAssetId = searchParams.get("assetId");
+  const urlPermitId = searchParams.get("permitId");
   useEffect(() => {
-    if (!focusTarget) return;
-    if (focusTarget.permitGraphic) {
-      const graphic = focusTarget.permitGraphic;
-      setSelectedAssetId(null);
-      setSelectedAsset(null);
-      setActiveTempPermitGraphic(graphic);
-      mapRef.current?.flyTo({
-        center: [graphic.longitude, graphic.latitude],
-        zoom: Math.max(mapRef.current.getZoom(), 16),
-        duration: 650,
-      });
-      return;
+    let cancelled = false;
+    if (urlPermitId) {
+      void fetchPermitDetail(urlPermitId)
+        .then((detail) => {
+          if (cancelled) return;
+          if (detail.longitude !== null && detail.latitude !== null) {
+            const graphic: TemporaryPermitGraphic = {
+              id: detail.id,
+              permit_number: detail.permit_number,
+              title: detail.title,
+              status: detail.status,
+              site_address: detail.site_address,
+              permit_subtype_name: detail.permit_subtype_name,
+              longitude: detail.longitude,
+              latitude: detail.latitude,
+            };
+            setSelectedAssetId(null);
+            setSelectedAsset(null);
+            setActiveTempPermitGraphic(graphic);
+            mapRef.current?.flyTo({
+              center: [graphic.longitude, graphic.latitude],
+              zoom: Math.max(mapRef.current.getZoom(), 16),
+              duration: 650,
+            });
+          } else {
+            notify(
+              "error",
+              `Permit ${detail.permit_number} does not have map coordinates.`,
+            );
+          }
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          notify(
+            "error",
+            err instanceof Error
+              ? err.message
+              : "Could not load permit coordinates.",
+          );
+        });
+      return () => {
+        cancelled = true;
+      };
     }
-    if (focusTarget.assetId) {
-      void openAssetById(focusTarget.assetId, { flyTo: true });
+    if (urlAssetId) {
+      void openAssetById(urlAssetId, { flyTo: true });
     }
-  }, [focusTarget, openAssetById]);
+    return () => {
+      cancelled = true;
+    };
+  }, [urlAssetId, urlPermitId, openAssetById, notify]);
 
   // Update map cursor based on interaction mode
   useEffect(() => {
@@ -1012,12 +1056,12 @@ export function MapView({
       const collection = await fetchPermitsGeoJson();
       setOverlayPermitsGeoJson(collection);
       setShowTempPermitsOverlay(true);
-      onNotify(
+      notify(
         "success",
         `Loaded ${collection.features.length} geocoded permit(s) onto temporary graphic layer.`,
       );
     } catch (error) {
-      onNotify(
+      notify(
         "error",
         error instanceof Error
           ? error.message
@@ -1065,8 +1109,14 @@ export function MapView({
     setDraftCoords(null);
     setSelectedAssetId(created.id);
     setSelectedAsset(created);
-    await Promise.all([loadGeoJson(), loadMetrics(), onRefreshAssetTypes()]);
-    onNotify("success", `Created asset ${created.asset_tag} (${created.name}).`);
+    await Promise.all([
+      loadGeoJson(),
+      loadMetrics(),
+      qc.invalidateQueries({ queryKey: ["asset-types"] }),
+      qc.invalidateQueries({ queryKey: ["dashboard", "operations"] }),
+      qc.invalidateQueries({ queryKey: ["metrics", "summary"] }),
+    ]);
+    notify("success", `Created asset ${created.asset_tag} (${created.name}).`);
   };
 
   const handleUpdateAssetSubmit = async (
@@ -1075,8 +1125,14 @@ export function MapView({
   ) => {
     const updated = await updateAsset(assetId, input);
     setSelectedAsset(updated);
-    await Promise.all([loadGeoJson(), loadMetrics(), onRefreshAssetTypes()]);
-    onNotify("success", `Updated asset ${updated.asset_tag}.`);
+    await Promise.all([
+      loadGeoJson(),
+      loadMetrics(),
+      qc.invalidateQueries({ queryKey: ["asset-types"] }),
+      qc.invalidateQueries({ queryKey: ["dashboard", "operations"] }),
+      qc.invalidateQueries({ queryKey: ["metrics", "summary"] }),
+    ]);
+    notify("success", `Updated asset ${updated.asset_tag}.`);
   };
 
   const handleDeleteAsset = async (asset: AssetDetail) => {
@@ -1084,10 +1140,16 @@ export function MapView({
       await deleteAsset(asset.id);
       setSelectedAssetId(null);
       setSelectedAsset(null);
-      await Promise.all([loadGeoJson(), loadMetrics(), onRefreshAssetTypes()]);
-      onNotify("success", `Deleted asset ${asset.asset_tag}.`);
+      await Promise.all([
+        loadGeoJson(),
+        loadMetrics(),
+        qc.invalidateQueries({ queryKey: ["asset-types"] }),
+        qc.invalidateQueries({ queryKey: ["dashboard", "operations"] }),
+        qc.invalidateQueries({ queryKey: ["metrics", "summary"] }),
+      ]);
+      notify("success", `Deleted asset ${asset.asset_tag}.`);
     } catch (error) {
-      onNotify(
+      notify(
         "error",
         error instanceof Error ? error.message : "Failed to delete asset.",
       );
@@ -1098,9 +1160,9 @@ export function MapView({
     setExporting(format);
     try {
       await downloadAssetsExport(format, activeFilters);
-      onNotify("success", `Downloaded ${format.toUpperCase()} export.`);
+      notify("success", `Downloaded ${format.toUpperCase()} export.`);
     } catch (error) {
-      onNotify(
+      notify(
         "error",
         error instanceof Error ? error.message : "Export failed.",
       );
@@ -1109,10 +1171,39 @@ export function MapView({
     }
   };
 
+  const handleOpenInOperations = useCallback(
+    (target: {
+      section: OperationsSection;
+      assetId: string;
+      assetLabel: string;
+      action?: "log-inspection" | "create-work-order";
+    }) => {
+      const params = new URLSearchParams();
+      params.set("tab", target.section);
+      params.set("assetId", target.assetId);
+      if (target.action) {
+        params.set("action", target.action);
+      }
+      navigate(`/operations/list?${params.toString()}`);
+    },
+    [navigate],
+  );
+
+  const handleOpenPermitInPermits = useCallback(
+    (permitId: string) => {
+      navigate(`/permits/list?permitId=${encodeURIComponent(permitId)}`);
+    },
+    [navigate],
+  );
+
   const activeAssetTypes = useMemo(
     () => assetTypes.filter((item) => item.is_active),
     [assetTypes],
   );
+
+  if (!authUser) {
+    return null;
+  }
 
   return (
     <div className="flex flex-col">
@@ -1743,17 +1834,15 @@ export function MapView({
                 {activeTempPermitGraphic.latitude.toFixed(6)}
               </div>
               <div className="mt-3 flex items-center gap-2">
-                {onOpenPermitInPermits && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onOpenPermitInPermits(activeTempPermitGraphic.id)
-                    }
-                    className="ui-btn-primary flex-1 px-3 py-1.5 text-xs"
-                  >
-                    Open in Permits
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleOpenPermitInPermits(activeTempPermitGraphic.id)
+                  }
+                  className="ui-btn-primary flex-1 px-3 py-1.5 text-xs"
+                >
+                  Open in Permits
+                </button>
                 <button
                   type="button"
                   onClick={() => setActiveTempPermitGraphic(null)}
@@ -1771,7 +1860,7 @@ export function MapView({
           <AssetDetailDrawer
             asset={selectedAsset}
             loading={loadingDetail}
-            currentUser={currentUser}
+            currentUser={authUser}
             onClose={() => {
               setSelectedAssetId(null);
               setSelectedAsset(null);
@@ -1783,7 +1872,7 @@ export function MapView({
               setFormModalOpen(true);
             }}
             onDeleteAsset={handleDeleteAsset}
-            onOpenInOffice={onOpenInOffice}
+            onOpenInOperations={handleOpenInOperations}
           />
         )}
       </div>

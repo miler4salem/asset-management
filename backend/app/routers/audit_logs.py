@@ -20,15 +20,22 @@ def list_audit_logs(
     table_name: str | None = Query(None, max_length=64),
     record_id: str | None = Query(None, max_length=128),
     action: AuditActionLiteral | None = Query(None),
+    current_domain_only: bool = Query(
+        False, description="Scope audit log entries to the active department domain"
+    ),
     search: str | None = Query(None, max_length=120),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
-    _current_user: CurrentUser = Depends(require_permission("audit:view")),
+    current_user: CurrentUser = Depends(require_permission("audit:view")),
     conn: psycopg.Connection = Depends(get_db),
 ) -> AuditLogListOut:
     """List unified cross-module audit trail entries with optional filters."""
     conditions: list[str] = []
     params: list[Any] = []
+
+    if current_domain_only and current_user.active_domain_id is not None:
+        conditions.append("a.domain_id = %s")
+        params.append(current_user.active_domain_id)
 
     if schema_name and schema_name.strip():
         conditions.append("a.schema_name = %s")
@@ -87,6 +94,7 @@ def list_audit_logs(
                 a.changed_by,
                 u.full_name AS changed_by_name,
                 u.email AS changed_by_email,
+                a.domain_id,
                 a.changed_at,
                 a.old_data,
                 a.new_data

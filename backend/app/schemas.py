@@ -319,6 +319,14 @@ class AssetUpdate(BaseModel):
         return self
 
 
+class AssetLookupOut(BaseModel):
+    id: UUID
+    asset_tag: str
+    name: str
+    asset_type_code: str
+    asset_type_label: str
+
+
 class AssetSummaryOut(BaseModel):
     id: UUID
     asset_tag: str
@@ -358,6 +366,7 @@ class AssetInspectionCreate(BaseModel):
     status: InspectionStatusLiteral = "completed"
     condition_score: int | None = Field(None, ge=1, le=5)
     inspector_name: str | None = Field(None, max_length=120)
+    assigned_user_id: UUID | None = None
     notes: str | None = Field(None, max_length=2000)
     due_date: date | None = None
     inspected_at: datetime | None = None
@@ -385,6 +394,7 @@ class InspectionUpdate(BaseModel):
     status: InspectionStatusLiteral | None = None
     condition_score: int | None = Field(None, ge=1, le=5)
     inspector_name: str | None = Field(None, max_length=120)
+    assigned_user_id: UUID | None = None
     notes: str | None = Field(None, max_length=2000)
     due_date: date | None = None
     inspected_at: datetime | None = None
@@ -402,6 +412,8 @@ class InspectionOut(BaseModel):
     asset_tag: str | None = None
     asset_name: str | None = None
     inspector_name: str
+    assigned_user_id: UUID | None = None
+    assigned_user_name: str | None = None
     status: InspectionStatusLiteral = "completed"
     condition_score: int | None = None
     notes: str | None = None
@@ -427,28 +439,40 @@ class InspectionListOut(BaseModel):
 
 
 class WorkOrderCreate(BaseModel):
-    asset_id: UUID
+    asset_id: UUID | None = None
     inspection_id: UUID | None = None
+    assigned_user_id: UUID | None = None
     title: str = Field(..., min_length=1, max_length=200)
     description: str | None = Field(None, max_length=2000)
     priority: WorkOrderPriorityLiteral = "medium"
     status: WorkOrderStatusLiteral = "open"
     estimated_cost: float | None = Field(None, ge=0, le=10_000_000)
     due_date: date | None = None
+    site_address: str | None = Field(None, max_length=300)
+    longitude: float | None = Field(None, ge=-180.0, le=180.0)
+    latitude: float | None = Field(None, ge=-90.0, le=90.0)
 
     @field_validator("title")
     @classmethod
     def validate_title(cls, value: str) -> str:
         return _normalize_non_empty(value, "title")
 
-    @field_validator("description")
+    @field_validator("description", "site_address")
     @classmethod
     def clean_description(cls, value: str | None) -> str | None:
         return _clean_optional_text(value)
 
+    @model_validator(mode="after")
+    def validate_coord_pair(self) -> "WorkOrderCreate":
+        if (self.longitude is None) != (self.latitude is None):
+            raise ValueError("longitude and latitude must both be provided together")
+        return self
+
 
 class WorkOrderUpdate(BaseModel):
+    asset_id: UUID | None = None
     inspection_id: UUID | None = None
+    assigned_user_id: UUID | None = None
     title: str | None = Field(None, min_length=1, max_length=200)
     description: str | None = Field(None, max_length=2000)
     priority: WorkOrderPriorityLiteral | None = None
@@ -456,21 +480,34 @@ class WorkOrderUpdate(BaseModel):
     estimated_cost: float | None = Field(None, ge=0, le=10_000_000)
     due_date: date | None = None
     completed_at: datetime | None = None
+    site_address: str | None = Field(None, max_length=300)
+    longitude: float | None = Field(None, ge=-180.0, le=180.0)
+    latitude: float | None = Field(None, ge=-90.0, le=90.0)
 
     @field_validator("title")
     @classmethod
     def validate_optional_title(cls, value: str | None) -> str | None:
         return None if value is None else _normalize_non_empty(value, "title")
 
-    @field_validator("description")
+    @field_validator("description", "site_address")
     @classmethod
     def clean_optional_description(cls, value: str | None) -> str | None:
         return _clean_optional_text(value)
 
+    @model_validator(mode="after")
+    def validate_coord_pair(self) -> "WorkOrderUpdate":
+        lon_set = "longitude" in self.model_fields_set
+        lat_set = "latitude" in self.model_fields_set
+        if lon_set != lat_set:
+            raise ValueError("longitude and latitude must both be updated together")
+        if (self.longitude is None) != (self.latitude is None):
+            raise ValueError("longitude and latitude must both be null or numeric")
+        return self
+
 
 class WorkOrderOut(BaseModel):
     id: UUID
-    asset_id: UUID
+    asset_id: UUID | None = None
     asset_tag: str | None = None
     asset_name: str | None = None
     asset_type_code: str | None = None
@@ -478,6 +515,8 @@ class WorkOrderOut(BaseModel):
     inspection_id: UUID | None = None
     schedule_id: UUID | None = None
     schedule_name: str | None = None
+    assigned_user_id: UUID | None = None
+    assigned_user_name: str | None = None
     title: str
     description: str | None = None
     priority: str
@@ -486,6 +525,9 @@ class WorkOrderOut(BaseModel):
     due_date: date | None = None
     is_overdue: bool = False
     completed_at: datetime | None = None
+    site_address: str | None = None
+    longitude: float | None = None
+    latitude: float | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -624,10 +666,38 @@ class RoleUpdate(BaseModel):
         return _validate_permission_keys(value)
 
 
+class DomainOut(BaseModel):
+    id: UUID
+    code: str
+    name: str
+    description: str | None = None
+    is_active: bool = True
+    created_at: datetime
+    updated_at: datetime
+
+
+class UserDomainOut(BaseModel):
+    id: UUID
+    code: str
+    name: str
+    is_default: bool = False
+
+
+class UserDomainAssignment(BaseModel):
+    domain_ids: list[UUID] = Field(default_factory=list, max_length=25)
+    default_domain_id: UUID | None = None
+
+
 class UserRoleSummaryOut(BaseModel):
     id: UUID
     code: str
     name: str
+
+
+class UserLookupOut(BaseModel):
+    id: UUID
+    full_name: str
+    email: str
 
 
 class UserOut(BaseModel):
@@ -637,6 +707,9 @@ class UserOut(BaseModel):
     is_active: bool
     role_ids: list[UUID] = Field(default_factory=list)
     roles: list[UserRoleSummaryOut] = Field(default_factory=list)
+    domain_ids: list[UUID] = Field(default_factory=list)
+    domains: list[UserDomainOut] = Field(default_factory=list)
+    default_domain_id: UUID | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -646,6 +719,8 @@ class UserCreate(BaseModel):
     email: str = Field(..., max_length=254)
     is_active: bool = True
     role_ids: list[UUID] = Field(default_factory=list, max_length=20)
+    domain_ids: list[UUID] | None = Field(None, max_length=25)
+    default_domain_id: UUID | None = None
     password: str | None = Field(None, max_length=128)
 
     @field_validator("full_name")
@@ -669,6 +744,8 @@ class UserUpdate(BaseModel):
     email: str | None = Field(None, max_length=254)
     is_active: bool | None = None
     role_ids: list[UUID] | None = Field(None, max_length=20)
+    domain_ids: list[UUID] | None = Field(None, max_length=25)
+    default_domain_id: UUID | None = None
     password: str | None = Field(None, max_length=128)
 
     @field_validator("full_name")
@@ -714,6 +791,10 @@ class AuthUserOut(BaseModel):
     role_ids: list[UUID] = Field(default_factory=list)
     roles: list[UserRoleSummaryOut] = Field(default_factory=list)
     permissions: list[str] = Field(default_factory=list)
+    domains: list[UserDomainOut] = Field(default_factory=list)
+    default_domain_id: UUID | None = None
+    active_domain_id: UUID | None = None
+    active_domain: UserDomainOut | None = None
 
     @property
     def is_admin(self) -> bool:

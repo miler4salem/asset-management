@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CalendarClock,
   ClipboardCheck,
@@ -7,50 +8,65 @@ import {
   RotateCcw,
   Wrench,
 } from "lucide-react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { fetchAssetTypes } from "../../api/admin";
+import { createSavedSearch, fetchSavedSearches } from "../../api/dashboard";
 import {
-  fetchAssetsList,
   fetchMetricsSummary,
   fetchResultCodes,
   runDueSchedules,
 } from "../../api/gis";
-import type { AssetType, AuthUser } from "../../types/admin";
+import { useAuthDomain } from "../../contexts/AuthDomainContext";
+import type { SavedSearchFilterConfig, SavedSearchInput } from "../../types/dashboard";
 import type {
-  AssetSummary,
-  InspectionResultCode,
-  MetricsSummary,
-  OfficeNavigationTarget,
-  OfficeSection,
+  InspectionStatus,
+  OperationsSection,
+  WorkOrderPriority,
+  WorkOrderStatus,
 } from "../../types/gis";
-import { OfficeAssetsPanel } from "./OfficeAssetsPanel";
-import { OfficeInspectionsPanel } from "./OfficeInspectionsPanel";
-import { OfficeWorkOrdersPanel } from "./OfficeWorkOrdersPanel";
+import { FilterChipsBar, type FilterChip } from "../dashboard/FilterChipsBar";
+import { SaveSearchModal } from "../dashboard/SaveSearchModal";
+import { OperationsAssetsPanel } from "./OperationsAssetsPanel";
+import { OperationsInspectionsPanel } from "./OperationsInspectionsPanel";
+import { OperationsWorkOrdersPanel } from "./OperationsWorkOrdersPanel";
 
-interface OfficeViewProps {
-  assetTypes: AssetType[];
-  currentUser: AuthUser;
-  navigationTarget?: OfficeNavigationTarget | null;
-  onLocateOnMap: (assetId: string) => void;
-  onSwitchToMap: () => void;
-  onNotify: (kind: "success" | "error", text: string) => void;
-  onRefreshAssetTypes: () => Promise<void>;
-}
+export function OperationsView() {
+  const { authUser, activeDomainId, activeDomain, notify } = useAuthDomain();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-export function OfficeView({
-  assetTypes,
-  currentUser,
-  navigationTarget = null,
-  onLocateOnMap,
-  onSwitchToMap,
-  onNotify,
-  onRefreshAssetTypes,
-}: OfficeViewProps) {
   const canRunSchedules =
-    currentUser.permissions.includes("asset_types:manage") ||
-    currentUser.permissions.includes("inspections:create") ||
-    currentUser.permissions.includes("work_orders:manage");
+    authUser !== null &&
+    (authUser.permissions.includes("asset_types:manage") ||
+      authUser.permissions.includes("inspections:create") ||
+      authUser.permissions.includes("work_orders:manage"));
 
-  const [activeSection, setActiveSection] = useState<OfficeSection>("assets");
-  const [scopedAssetId, setScopedAssetId] = useState<string | null>(null);
+  const canPublishShared =
+    authUser !== null &&
+    (authUser.roles.some((r) => r.code === "ADMIN") ||
+      authUser.permissions.includes("asset_types:manage"));
+
+  const tabParam = searchParams.get("tab");
+  const activeSection: OperationsSection =
+    tabParam === "assets" || tabParam === "inspections" || tabParam === "work-orders"
+      ? tabParam
+      : "work-orders";
+
+  const savedSearchId = searchParams.get("savedSearchId");
+  const statusParam = searchParams.get("status");
+  const statusesParam = searchParams.get("statuses");
+  const priorityParam = searchParams.get("priority");
+  const prioritiesParam = searchParams.get("priorities");
+  const overdueParam = searchParams.get("overdue") === "true";
+  const assignedToParam = searchParams.get("assigned_to") ?? "";
+  const searchParam = searchParams.get("search") ?? "";
+  const assetIdParam = searchParams.get("assetId");
+  const actionParam = searchParams.get("action");
+
+  const [scopedAssetId, setScopedAssetId] = useState<string | null>(
+    assetIdParam,
+  );
   const [scopedAssetLabel, setScopedAssetLabel] = useState<string | null>(null);
   const [prefillInspectionId, setPrefillInspectionId] = useState<string | null>(
     null,
@@ -58,85 +74,75 @@ export function OfficeView({
   const [autoOpenInspectionNonce, setAutoOpenInspectionNonce] = useState(0);
   const [autoOpenWoNonce, setAutoOpenWoNonce] = useState(0);
   const [overdueQuickFilterNonce, setOverdueQuickFilterNonce] = useState(0);
-
-  const [metrics, setMetrics] = useState<MetricsSummary | null>(null);
-  const [assetOptions, setAssetOptions] = useState<AssetSummary[]>([]);
-  const [resultCodes, setResultCodes] = useState<InspectionResultCode[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [runningSchedules, setRunningSchedules] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
 
-  const didAutoRunDueRef = useRef(false);
+  const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [liveFilterConfig, setLiveFilterConfig] =
+    useState<SavedSearchFilterConfig>({});
 
-  const loadSummaryAndOptions = useCallback(async () => {
-    const [summaryRes, assetsRes, codesRes] = await Promise.allSettled([
-      fetchMetricsSummary(),
-      fetchAssetsList({ limit: 500 }),
-      fetchResultCodes(false),
-    ]);
-    if (summaryRes.status === "fulfilled") {
-      setMetrics(summaryRes.value);
-    }
-    if (assetsRes.status === "fulfilled") {
-      setAssetOptions(assetsRes.value.items);
-    }
-    if (codesRes.status === "fulfilled") {
-      setResultCodes(codesRes.value);
-    }
-  }, []);
+  const lastActionKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    void loadSummaryAndOptions();
-  }, [loadSummaryAndOptions]);
+    setScopedAssetId(assetIdParam);
+  }, [assetIdParam]);
 
-  // Evaluate due recurring schedules once on Office View mount (no polling loops)
   useEffect(() => {
-    if (!canRunSchedules || didAutoRunDueRef.current) return;
-    didAutoRunDueRef.current = true;
-
-    void (async () => {
-      try {
-        const summary = await runDueSchedules();
-        const createdTotal =
-          summary.inspections_created + summary.work_orders_created;
-        if (createdTotal > 0) {
-          await loadSummaryAndOptions();
-          setRefreshKey((prev) => prev + 1);
-          onNotify(
-            "success",
-            `Auto-scheduled ${summary.inspections_created} inspection(s) and ${summary.work_orders_created} work order(s) from due maintenance schedules.`,
-          );
-        }
-      } catch {
-        // Non-blocking if migration 06_automation.sql hasn't been applied yet
-      }
-    })();
-  }, [canRunSchedules, loadSummaryAndOptions, onNotify]);
-
-  // React to deep-link navigation from Map View
-  useEffect(() => {
-    if (!navigationTarget) return;
-    setActiveSection(navigationTarget.section);
-    setScopedAssetId(navigationTarget.assetId ?? null);
-    setScopedAssetLabel(navigationTarget.assetLabel ?? null);
-    setPrefillInspectionId(navigationTarget.inspectionId ?? null);
-    if (navigationTarget.action === "log-inspection") {
-      setAutoOpenInspectionNonce(navigationTarget.nonce);
-    } else if (navigationTarget.action === "create-work-order") {
-      setAutoOpenWoNonce(navigationTarget.nonce);
+    if (!actionParam) return;
+    const key = `${tabParam}:${actionParam}:${assetIdParam ?? ""}`;
+    if (lastActionKeyRef.current === key) return;
+    lastActionKeyRef.current = key;
+    if (actionParam === "log-inspection" || (actionParam === "new" && activeSection === "inspections")) {
+      setAutoOpenInspectionNonce((n) => n + 1);
+    } else if (actionParam === "create-work-order" || (actionParam === "new" && activeSection === "work-orders")) {
+      setAutoOpenWoNonce((n) => n + 1);
     }
-  }, [navigationTarget]);
+  }, [actionParam, tabParam, assetIdParam, activeSection]);
+
+  const { data: assetTypes = [] } = useQuery({
+    queryKey: ["asset-types", activeDomainId],
+    queryFn: fetchAssetTypes,
+    enabled: Boolean(authUser),
+  });
+
+  const { data: metrics = null } = useQuery({
+    queryKey: ["metrics", "summary", activeDomainId],
+    queryFn: fetchMetricsSummary,
+    enabled: Boolean(authUser),
+  });
+
+  const { data: resultCodes = [] } = useQuery({
+    queryKey: ["result-codes", activeDomainId],
+    queryFn: () => fetchResultCodes(false),
+    enabled: Boolean(authUser),
+  });
+
+  const { data: savedSearches = [] } = useQuery({
+    queryKey: ["saved-searches", "operations", activeDomainId],
+    queryFn: () => fetchSavedSearches("operations"),
+    enabled: Boolean(authUser),
+  });
+
+  const activeSavedSearch = useMemo(
+    () => savedSearches.find((s) => s.id === savedSearchId) ?? null,
+    [savedSearches, savedSearchId],
+  );
 
   const handleMutated = useCallback(async () => {
-    await Promise.all([loadSummaryAndOptions(), onRefreshAssetTypes()]);
-  }, [loadSummaryAndOptions, onRefreshAssetTypes]);
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ["metrics", "summary"] }),
+      qc.invalidateQueries({ queryKey: ["asset-types"] }),
+      qc.invalidateQueries({ queryKey: ["dashboard", "operations"] }),
+    ]);
+  }, [qc]);
 
   const handleManualRefresh = async () => {
     setRefreshing(true);
     try {
       await handleMutated();
       setRefreshKey((prev) => prev + 1);
-      onNotify("success", "Refreshed office operations data.");
+      notify("success", "Refreshed operations data.");
     } finally {
       setRefreshing(false);
     }
@@ -146,18 +152,18 @@ export function OfficeView({
     setRunningSchedules(true);
     try {
       const summary = await runDueSchedules();
-      await loadSummaryAndOptions();
+      await handleMutated();
       setRefreshKey((prev) => prev + 1);
       if (summary.schedules_processed === 0) {
-        onNotify("success", "No active schedules are currently due.");
+        notify("success", "No active schedules are currently due.");
       } else {
-        onNotify(
+        notify(
           "success",
           `Ran ${summary.schedules_processed} due schedule(s): created ${summary.inspections_created} inspection(s) and ${summary.work_orders_created} work order(s).`,
         );
       }
     } catch (error) {
-      onNotify(
+      notify(
         "error",
         error instanceof Error
           ? error.message
@@ -168,43 +174,132 @@ export function OfficeView({
     }
   };
 
-  const handleClearScopedAsset = () => {
-    setScopedAssetId(null);
-    setScopedAssetLabel(null);
-    setPrefillInspectionId(null);
+  const setTab = (section: OperationsSection) => {
+    const next = new URLSearchParams();
+    next.set("tab", section);
+    if (scopedAssetId) next.set("assetId", scopedAssetId);
+    setSearchParams(next);
   };
+
+  const clearUrlFilters = useCallback(() => {
+    const next = new URLSearchParams();
+    next.set("tab", activeSection);
+    setSearchParams(next);
+  }, [activeSection, setSearchParams]);
+
+  const removeUrlParam = (key: string) => {
+    const next = new URLSearchParams(searchParams);
+    next.delete(key);
+    setSearchParams(next);
+  };
+
+  const chips = useMemo<FilterChip[]>(() => {
+    const list: FilterChip[] = [];
+    if (activeSavedSearch) {
+      list.push({
+        key: "savedSearchId",
+        label: `Queue: ${activeSavedSearch.name}`,
+        onRemove: () => removeUrlParam("savedSearchId"),
+      });
+    }
+    if (statusParam) {
+      list.push({
+        key: "status",
+        label: `Status: ${statusParam}`,
+        onRemove: () => removeUrlParam("status"),
+      });
+    }
+    if (statusesParam) {
+      list.push({
+        key: "statuses",
+        label: `Statuses: ${statusesParam}`,
+        onRemove: () => removeUrlParam("statuses"),
+      });
+    }
+    if (priorityParam) {
+      list.push({
+        key: "priority",
+        label: `Priority: ${priorityParam}`,
+        onRemove: () => removeUrlParam("priority"),
+      });
+    }
+    if (overdueParam) {
+      list.push({
+        key: "overdue",
+        label: "Overdue Only",
+        onRemove: () => removeUrlParam("overdue"),
+      });
+    }
+    if (assignedToParam) {
+      list.push({
+        key: "assigned_to",
+        label:
+          assignedToParam === "me"
+            ? "Assigned to Me"
+            : `Assigned: ${assignedToParam}`,
+        onRemove: () => removeUrlParam("assigned_to"),
+      });
+    }
+    if (searchParam) {
+      list.push({
+        key: "search",
+        label: `Search: "${searchParam}"`,
+        onRemove: () => removeUrlParam("search"),
+      });
+    }
+    return list;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    activeSavedSearch,
+    statusParam,
+    statusesParam,
+    priorityParam,
+    overdueParam,
+    assignedToParam,
+    searchParam,
+    searchParams,
+  ]);
+
+  const handleSaveQueue = async (input: SavedSearchInput) => {
+    await createSavedSearch(input);
+    await qc.invalidateQueries({ queryKey: ["dashboard", "operations"] });
+    await qc.invalidateQueries({ queryKey: ["saved-searches", "operations"] });
+    notify("success", `Saved queue "${input.name}".`);
+  };
+
+  if (!authUser) return null;
 
   const activeWorkOrdersCount = metrics
     ? metrics.work_orders.open + metrics.work_orders.in_progress
     : null;
 
   const navItems: Array<{
-    id: OfficeSection;
+    id: OperationsSection;
     label: string;
     description: string;
     badge?: number | null;
     icon: typeof Layers;
   }> = [
     {
-      id: "assets",
-      label: "Assets Directory",
-      description: "Search inventory & attributes",
-      badge: metrics ? metrics.total_assets : null,
-      icon: Layers,
+      id: "work-orders",
+      label: "Work Orders",
+      description: "Asset & general tasks",
+      badge: activeWorkOrdersCount,
+      icon: Wrench,
     },
     {
       id: "inspections",
       label: "Inspections",
-      description: "Scheduled & completed checks",
+      description: "Scheduled & completed",
       badge: null,
       icon: ClipboardCheck,
     },
     {
-      id: "work-orders",
-      label: "Work Orders",
-      description: "Complete & manage repairs",
-      badge: activeWorkOrdersCount,
-      icon: Wrench,
+      id: "assets",
+      label: "Assets Directory",
+      description: "Search inventory",
+      badge: metrics ? metrics.total_assets : null,
+      icon: Layers,
     },
   ];
 
@@ -254,7 +349,7 @@ export function OfficeView({
                   <button
                     type="button"
                     onClick={() => {
-                      setActiveSection("work-orders");
+                      setTab("work-orders");
                       setOverdueQuickFilterNonce((n) => n + 1);
                     }}
                     title="Filter work orders to overdue items"
@@ -280,16 +375,16 @@ export function OfficeView({
         </div>
       </div>
 
-      {/* Main Office Console Layout */}
+      {/* Main Operations Console Layout */}
       <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
         <div className="grid gap-6 lg:grid-cols-[256px_1fr]">
           <aside>
             <div className="ui-card overflow-hidden">
               <div className="p-2">
                 <div className="px-3 py-2 text-[11px] font-semibold tracking-wider text-[var(--ui-ink-muted)] uppercase">
-                  Office Operations
+                  {activeDomain?.name ?? "Operations"}
                 </div>
-                <nav aria-label="Office sections" className="space-y-0.5">
+                <nav aria-label="Operations sections" className="space-y-0.5">
                   {navItems.map((item) => {
                     const Icon = item.icon;
                     const isActive = activeSection === item.id;
@@ -297,7 +392,7 @@ export function OfficeView({
                       <button
                         key={item.id}
                         type="button"
-                        onClick={() => setActiveSection(item.id)}
+                        onClick={() => setTab(item.id)}
                         className={`flex w-full items-center justify-between rounded-md px-3 py-2 text-left transition ${
                           isActive
                             ? "bg-[var(--ui-accent)] text-white"
@@ -347,7 +442,7 @@ export function OfficeView({
               <div className="space-y-2 border-t border-[var(--ui-border)] p-3">
                 <button
                   type="button"
-                  onClick={onSwitchToMap}
+                  onClick={() => navigate("/map")}
                   className="ui-btn-primary w-full px-3 py-1.5 text-xs"
                 >
                   <MapIcon className="h-3.5 w-3.5" />
@@ -375,28 +470,44 @@ export function OfficeView({
                   <RotateCcw
                     className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
                   />
-                  {refreshing ? "Refreshing..." : "Refresh Office Data"}
+                  {refreshing ? "Refreshing..." : "Refresh Data"}
                 </button>
               </div>
             </div>
           </aside>
 
           <main className="min-w-0">
+            <FilterChipsBar
+              dashboardLabel="Operations Dashboard"
+              onBackToDashboard={() => navigate("/operations")}
+              chips={chips}
+              onClearAll={clearUrlFilters}
+              onSaveSearch={
+                activeSection === "work-orders" ||
+                activeSection === "inspections"
+                  ? () => setSaveModalOpen(true)
+                  : undefined
+              }
+            />
+
             {activeSection === "assets" && (
-              <OfficeAssetsPanel
+              <OperationsAssetsPanel
                 assetTypes={assetTypes}
-                currentUser={currentUser}
+                currentUser={authUser}
                 scopedAssetId={scopedAssetId}
+                initialSearch={searchParam}
                 refreshKey={refreshKey}
                 onSelectScopedAsset={(id, label) => {
                   setScopedAssetId(id);
                   setScopedAssetLabel(label ?? null);
                 }}
-                onLocateOnMap={onLocateOnMap}
+                onLocateOnMap={(assetId) =>
+                  navigate(`/map?assetId=${assetId}`)
+                }
                 onJumpToInspections={(asset, openForm) => {
                   setScopedAssetId(asset.id);
                   setScopedAssetLabel(asset.label);
-                  setActiveSection("inspections");
+                  setTab("inspections");
                   if (openForm) {
                     setAutoOpenInspectionNonce((n) => n + 1);
                   }
@@ -405,58 +516,106 @@ export function OfficeView({
                   setScopedAssetId(asset.id);
                   setScopedAssetLabel(asset.label);
                   setPrefillInspectionId(null);
-                  setActiveSection("work-orders");
+                  setTab("work-orders");
                   if (openForm) {
                     setAutoOpenWoNonce((n) => n + 1);
                   }
                 }}
                 onMutated={handleMutated}
-                onNotify={onNotify}
+                onNotify={notify}
               />
             )}
 
             {activeSection === "inspections" && (
-              <OfficeInspectionsPanel
-                currentUser={currentUser}
-                assetOptions={assetOptions}
+              <OperationsInspectionsPanel
+                currentUser={authUser}
+                activeDomainId={activeDomainId}
                 resultCodes={resultCodes}
                 scopedAssetId={scopedAssetId}
                 scopedAssetLabel={scopedAssetLabel}
+                savedSearchId={savedSearchId}
+                initialStatus={
+                  (statusParam as InspectionStatus | null) ?? "all"
+                }
+                initialStatuses={statusesParam}
+                initialOverdue={overdueParam}
+                initialAssignedTo={assignedToParam}
+                initialSearch={searchParam}
                 autoOpenFormNonce={autoOpenInspectionNonce}
                 refreshKey={refreshKey}
-                onClearScopedAsset={handleClearScopedAsset}
-                onLocateOnMap={onLocateOnMap}
+                onClearScopedAsset={() => {
+                  setScopedAssetId(null);
+                  setScopedAssetLabel(null);
+                  removeUrlParam("assetId");
+                }}
+                onResetAllFilters={clearUrlFilters}
+                onFilterStateChange={setLiveFilterConfig}
+                onLocateOnMap={(assetId) =>
+                  navigate(`/map?assetId=${assetId}`)
+                }
                 onCreateFollowUpWorkOrder={(asset, inspectionId) => {
                   setScopedAssetId(asset.id);
                   setScopedAssetLabel(asset.label);
                   setPrefillInspectionId(inspectionId);
-                  setActiveSection("work-orders");
+                  setTab("work-orders");
                   setAutoOpenWoNonce((n) => n + 1);
                 }}
                 onMutated={handleMutated}
-                onNotify={onNotify}
+                onNotify={notify}
               />
             )}
 
             {activeSection === "work-orders" && (
-              <OfficeWorkOrdersPanel
-                currentUser={currentUser}
-                assetOptions={assetOptions}
+              <OperationsWorkOrdersPanel
+                currentUser={authUser}
+                activeDomainId={activeDomainId}
                 scopedAssetId={scopedAssetId}
                 scopedAssetLabel={scopedAssetLabel}
                 prefillInspectionId={prefillInspectionId}
+                savedSearchId={savedSearchId}
+                initialStatus={
+                  (statusParam as WorkOrderStatus | null) ?? "all"
+                }
+                initialStatuses={statusesParam}
+                initialPriority={
+                  (priorityParam as WorkOrderPriority | null) ?? "all"
+                }
+                initialPriorities={prioritiesParam}
+                initialOverdue={overdueParam}
+                initialAssignedTo={assignedToParam}
+                initialSearch={searchParam}
                 autoOpenCreateNonce={autoOpenWoNonce}
                 overdueQuickFilterNonce={overdueQuickFilterNonce}
                 refreshKey={refreshKey}
-                onClearScopedAsset={handleClearScopedAsset}
-                onLocateOnMap={onLocateOnMap}
+                onClearScopedAsset={() => {
+                  setScopedAssetId(null);
+                  setScopedAssetLabel(null);
+                  removeUrlParam("assetId");
+                }}
+                onResetAllFilters={clearUrlFilters}
+                onFilterStateChange={setLiveFilterConfig}
+                onLocateOnMap={(assetId) =>
+                  navigate(`/map?assetId=${assetId}`)
+                }
                 onMutated={handleMutated}
-                onNotify={onNotify}
+                onNotify={notify}
               />
             )}
           </main>
         </div>
       </div>
+
+      <SaveSearchModal
+        open={saveModalOpen}
+        module="operations"
+        entityType={
+          activeSection === "inspections" ? "inspections" : "work_orders"
+        }
+        filterConfig={liveFilterConfig}
+        canPublishShared={canPublishShared}
+        onClose={() => setSaveModalOpen(false)}
+        onSave={handleSaveQueue}
+      />
     </div>
   );
 }

@@ -124,6 +124,7 @@ def create_result_code(
                 ),
             )
             inserted = cur.fetchone()
+        result = _fetch_result_code_by_id(conn, inserted["id"])
         conn.commit()
     except HTTPException:
         conn.rollback()
@@ -135,7 +136,7 @@ def create_result_code(
             detail=f"Result code '{payload.code}' already exists",
         ) from exc
 
-    return _fetch_result_code_by_id(conn, inserted["id"])
+    return result
 
 
 @router.patch("/{code_id}", response_model=InspectionResultCodeOut)
@@ -215,6 +216,7 @@ def update_result_code(
                 f"UPDATE public.inspection_result_codes SET {', '.join(assignments)} WHERE id = %s;",
                 [*params, code_id],
             )
+        result = _fetch_result_code_by_id(conn, code_id)
         conn.commit()
     except psycopg.errors.UniqueViolation as exc:
         conn.rollback()
@@ -223,7 +225,7 @@ def update_result_code(
             detail=f"Result code '{payload.code}' already exists",
         ) from exc
 
-    return _fetch_result_code_by_id(conn, code_id)
+    return result
 
 
 @router.delete("/{code_id}", status_code=status.HTTP_204_NO_CONTENT)

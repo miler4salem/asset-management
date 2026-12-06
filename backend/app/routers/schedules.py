@@ -17,6 +17,7 @@ from app.guardrails import (
     MAX_SCHEDULES,
     MAX_WORK_ORDERS,
     enforce_row_limit,
+    get_global_row_count,
 )
 from app.schemas import (
     MaintenanceScheduleCreate,
@@ -80,7 +81,7 @@ def _execute_schedule(
     *,
     force_run: bool,
 ) -> tuple[int, int, int, bool]:
-    """Generate due inspections or work orders for a single schedule without duplicating open tasks."""
+    """Generate due inspections or work orders in a single set-based INSERT without duplicating open tasks."""
     schedule_id = schedule_row["id"]
     asset_type_id = schedule_row["asset_type_id"]
     task_type = schedule_row["task_type"]
@@ -94,15 +95,15 @@ def _execute_schedule(
 
     cur.execute(
         """
-        SELECT id
+        SELECT COUNT(*)::int AS cnt
         FROM gis.assets
         WHERE asset_type_id = %s
-          AND status != 'retired'
-        ORDER BY asset_tag ASC;
+          AND status != 'retired';
         """,
         (asset_type_id,),
     )
-    asset_rows = cur.fetchall()
+    eligible_row = cur.fetchone()
+    eligible_total = int(eligible_row["cnt"]) if eligible_row else 0
 
     inspections_created = 0
     work_orders_created = 0
@@ -110,20 +111,27 @@ def _execute_schedule(
     limit_reached = False
 
     if task_type == "inspection":
-        cur.execute("SELECT COUNT(*)::int AS cnt FROM public.inspections;")
-        count_row = cur.fetchone()
-        current_count = int(count_row["cnt"]) if count_row else 0
+        current_count = get_global_row_count(cur, "inspections")
+        remaining = max(0, MAX_INSPECTIONS - current_count)
 
         cur.execute(
             """
-            SELECT DISTINCT asset_id
-            FROM public.inspections
-            WHERE schedule_id = %s
-              AND status = 'scheduled';
+            SELECT COUNT(*)::int AS cnt
+            FROM gis.assets AS a
+            WHERE a.asset_type_id = %s
+              AND a.status != 'retired'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM public.inspections AS i
+                  WHERE i.asset_id = a.id
+                    AND i.schedule_id = %s
+                    AND i.status = 'scheduled'
+              );
             """,
-            (schedule_id,),
+            (asset_type_id, schedule_id),
         )
-        already_scheduled = {row["asset_id"] for row in cur.fetchall()}
+        pending_count = int(cur.fetchone()["cnt"])
+        skipped_existing = max(0, eligible_total - pending_count)
 
         inspector_name = (
             (schedule_row.get("default_inspector_name") or "").strip()
@@ -134,14 +142,7 @@ def _execute_schedule(
             or f"Scheduled recurring inspection: {schedule_row['name']}"
         )
 
-        for asset in asset_rows:
-            aid = asset["id"]
-            if aid in already_scheduled:
-                skipped_existing += 1
-                continue
-            if current_count >= MAX_INSPECTIONS:
-                limit_reached = True
-                break
+        if remaining > 0 and pending_count > 0:
             cur.execute(
                 """
                 INSERT INTO public.inspections (
@@ -154,28 +155,64 @@ def _execute_schedule(
                     inspected_at,
                     schedule_id
                 )
-                VALUES (%s, %s, 'scheduled', NULL, %s, %s, NULL, %s);
+                SELECT
+                    a.id,
+                    %s,
+                    'scheduled',
+                    NULL,
+                    %s,
+                    %s,
+                    NULL,
+                    %s
+                FROM gis.assets AS a
+                WHERE a.asset_type_id = %s
+                  AND a.status != 'retired'
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM public.inspections AS i
+                      WHERE i.asset_id = a.id
+                        AND i.schedule_id = %s
+                        AND i.status = 'scheduled'
+                  )
+                ORDER BY a.asset_tag ASC
+                LIMIT %s;
                 """,
-                (aid, inspector_name, notes, due_date_value, schedule_id),
+                (
+                    inspector_name,
+                    notes,
+                    due_date_value,
+                    schedule_id,
+                    asset_type_id,
+                    schedule_id,
+                    remaining,
+                ),
             )
-            current_count += 1
-            inspections_created += 1
+            inspections_created = max(0, cur.rowcount)
+
+        limit_reached = pending_count > remaining
 
     else:
-        cur.execute("SELECT COUNT(*)::int AS cnt FROM public.work_orders;")
-        count_row = cur.fetchone()
-        current_count = int(count_row["cnt"]) if count_row else 0
+        current_count = get_global_row_count(cur, "work_orders")
+        remaining = max(0, MAX_WORK_ORDERS - current_count)
 
         cur.execute(
             """
-            SELECT DISTINCT asset_id
-            FROM public.work_orders
-            WHERE schedule_id = %s
-              AND status IN ('open', 'in_progress');
+            SELECT COUNT(*)::int AS cnt
+            FROM gis.assets AS a
+            WHERE a.asset_type_id = %s
+              AND a.status != 'retired'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM public.work_orders AS w
+                  WHERE w.asset_id = a.id
+                    AND w.schedule_id = %s
+                    AND w.status IN ('open', 'in_progress')
+              );
             """,
-            (schedule_id,),
+            (asset_type_id, schedule_id),
         )
-        already_open = {row["asset_id"] for row in cur.fetchall()}
+        pending_count = int(cur.fetchone()["cnt"])
+        skipped_existing = max(0, eligible_total - pending_count)
 
         wo_title = (
             (schedule_row.get("default_title") or "").strip()
@@ -184,14 +221,7 @@ def _execute_schedule(
         wo_description = schedule_row.get("default_notes")
         wo_priority = schedule_row.get("default_priority") or "medium"
 
-        for asset in asset_rows:
-            aid = asset["id"]
-            if aid in already_open:
-                skipped_existing += 1
-                continue
-            if current_count >= MAX_WORK_ORDERS:
-                limit_reached = True
-                break
+        if remaining > 0 and pending_count > 0:
             cur.execute(
                 """
                 INSERT INTO public.work_orders (
@@ -203,19 +233,41 @@ def _execute_schedule(
                     status,
                     due_date
                 )
-                VALUES (%s, %s, %s, %s, %s, 'open', %s);
+                SELECT
+                    a.id,
+                    %s,
+                    %s,
+                    %s,
+                    %s,
+                    'open',
+                    %s
+                FROM gis.assets AS a
+                WHERE a.asset_type_id = %s
+                  AND a.status != 'retired'
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM public.work_orders AS w
+                      WHERE w.asset_id = a.id
+                        AND w.schedule_id = %s
+                        AND w.status IN ('open', 'in_progress')
+                  )
+                ORDER BY a.asset_tag ASC
+                LIMIT %s;
                 """,
                 (
-                    aid,
                     schedule_id,
                     wo_title,
                     wo_description,
                     wo_priority,
                     due_date_value,
+                    asset_type_id,
+                    schedule_id,
+                    remaining,
                 ),
             )
-            current_count += 1
-            work_orders_created += 1
+            work_orders_created = max(0, cur.rowcount)
+
+        limit_reached = pending_count > remaining
 
     cur.execute(
         """
@@ -331,12 +383,13 @@ def create_schedule(
                 ),
             )
             inserted = cur.fetchone()
+        result = _fetch_schedule_by_id(conn, inserted["id"])
         conn.commit()
     except HTTPException:
         conn.rollback()
         raise
 
-    return _fetch_schedule_by_id(conn, inserted["id"])
+    return result
 
 
 @router.post("/run-due", response_model=ScheduleRunSummaryOut)
@@ -526,9 +579,10 @@ def update_schedule(
             f"UPDATE public.maintenance_schedules SET {', '.join(assignments)} WHERE id = %s;",
             [*params, schedule_id],
         )
+    result = _fetch_schedule_by_id(conn, schedule_id)
     conn.commit()
 
-    return _fetch_schedule_by_id(conn, schedule_id)
+    return result
 
 
 @router.delete("/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)

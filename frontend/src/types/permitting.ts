@@ -9,6 +9,7 @@ export interface AuditLogEntry {
   changed_by: string | null;
   changed_by_name: string | null;
   changed_by_email: string | null;
+  domain_id: string | null;
   changed_at: string;
   old_data: Record<string, unknown> | null;
   new_data: Record<string, unknown> | null;
@@ -26,6 +27,7 @@ export interface AuditLogListParams {
   table_name?: string;
   record_id?: string;
   action?: AuditAction;
+  current_domain_only?: boolean;
   search?: string;
   limit?: number;
   offset?: number;
@@ -356,9 +358,12 @@ export interface PermitDetail extends PermitSummary {
 }
 
 export interface PermitListParams {
+  saved_search_id?: string;
   status?: PermitStatus;
+  statuses?: string;
   permit_subtype_id?: string;
   asset_id?: string;
+  unpaid_required?: boolean;
   search?: string;
   limit?: number;
   offset?: number;

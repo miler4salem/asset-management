@@ -190,6 +190,7 @@ def create_permit_type(
                 (payload.code, payload.name, payload.description, payload.is_active),
             )
             inserted = cur.fetchone()
+        result = _fetch_type_by_id(conn, inserted["id"])
         conn.commit()
     except psycopg.errors.UniqueViolation as exc:
         conn.rollback()
@@ -197,7 +198,7 @@ def create_permit_type(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Permit type code '{payload.code}' already exists",
         ) from exc
-    return _fetch_type_by_id(conn, inserted["id"])
+    return result
 
 
 @router.patch("/types/{type_id}", response_model=PermitTypeOut)
@@ -228,6 +229,7 @@ def update_permit_type(
                 f"UPDATE permitting.permit_types SET {', '.join(assignments)} WHERE id = %s;",
                 [*params, type_id],
             )
+        result = _fetch_type_by_id(conn, type_id)
         conn.commit()
     except psycopg.errors.UniqueViolation as exc:
         conn.rollback()
@@ -235,7 +237,7 @@ def update_permit_type(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Permit type code '{payload.code}' already exists",
         ) from exc
-    return _fetch_type_by_id(conn, type_id)
+    return result
 
 
 @router.delete("/types/{type_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -319,6 +321,7 @@ def create_permit_subtype(
                 ),
             )
             inserted = cur.fetchone()
+        result = _fetch_subtype_by_id(conn, inserted["id"])
         conn.commit()
     except psycopg.errors.UniqueViolation as exc:
         conn.rollback()
@@ -326,7 +329,7 @@ def create_permit_subtype(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Permit subtype code '{payload.code}' already exists",
         ) from exc
-    return _fetch_subtype_by_id(conn, inserted["id"])
+    return result
 
 
 @router.patch("/subtypes/{subtype_id}", response_model=PermitSubtypeOut)
@@ -369,6 +372,7 @@ def update_permit_subtype(
                 f"UPDATE permitting.permit_subtypes SET {', '.join(assignments)} WHERE id = %s;",
                 [*params, subtype_id],
             )
+        result = _fetch_subtype_by_id(conn, subtype_id)
         conn.commit()
     except psycopg.errors.UniqueViolation as exc:
         conn.rollback()
@@ -376,7 +380,7 @@ def update_permit_subtype(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Permit subtype code '{payload.code}' already exists",
         ) from exc
-    return _fetch_subtype_by_id(conn, subtype_id)
+    return result
 
 
 @router.delete("/subtypes/{subtype_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -469,6 +473,7 @@ def create_task_template(
                 ),
             )
             inserted = cur.fetchone()
+        result = _fetch_task_template_by_id(conn, inserted["id"])
         conn.commit()
     except psycopg.errors.ForeignKeyViolation as exc:
         conn.rollback()
@@ -476,7 +481,7 @@ def create_task_template(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Assigned role code '{payload.assigned_role_code}' does not exist",
         ) from exc
-    return _fetch_task_template_by_id(conn, inserted["id"])
+    return result
 
 
 @router.patch("/task-templates/{template_id}", response_model=WorkflowTaskTemplateOut)
@@ -513,6 +518,7 @@ def update_task_template(
                 f"UPDATE permitting.workflow_task_templates SET {', '.join(assignments)} WHERE id = %s;",
                 [*params, template_id],
             )
+        result = _fetch_task_template_by_id(conn, template_id)
         conn.commit()
     except psycopg.errors.ForeignKeyViolation as exc:
         conn.rollback()
@@ -520,7 +526,7 @@ def update_task_template(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Assigned role code '{payload.assigned_role_code}' does not exist",
         ) from exc
-    return _fetch_task_template_by_id(conn, template_id)
+    return result
 
 
 @router.delete("/task-templates/{template_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -604,6 +610,7 @@ def create_fee_schedule(
                 ),
             )
             inserted = cur.fetchone()
+        result = _fetch_fee_schedule_by_id(conn, inserted["id"])
         conn.commit()
     except psycopg.errors.UniqueViolation as exc:
         conn.rollback()
@@ -611,7 +618,7 @@ def create_fee_schedule(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Fee code '{payload.fee_code}' already exists for this subtype",
         ) from exc
-    return _fetch_fee_schedule_by_id(conn, inserted["id"])
+    return result
 
 
 @router.patch("/fee-schedules/{schedule_id}", response_model=FeeScheduleOut)
@@ -648,6 +655,7 @@ def update_fee_schedule(
                 f"UPDATE permitting.fee_schedules SET {', '.join(assignments)} WHERE id = %s;",
                 [*params, schedule_id],
             )
+        result = _fetch_fee_schedule_by_id(conn, schedule_id)
         conn.commit()
     except psycopg.errors.UniqueViolation as exc:
         conn.rollback()
@@ -655,7 +663,7 @@ def update_fee_schedule(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Fee code '{payload.fee_code}' already exists for this subtype",
         ) from exc
-    return _fetch_fee_schedule_by_id(conn, schedule_id)
+    return result
 
 
 @router.delete("/fee-schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)

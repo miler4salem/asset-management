@@ -1,15 +1,22 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 import psycopg
 from fastapi import Depends, FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from psycopg_pool import PoolTimeout
 
 from app.auth import CurrentUser, require_admin_role
 from app.config import get_cors_origins, get_database_url, is_docs_enabled
+from app.db import close_db_pool, get_db_pool, init_db_pool
 from app.routers import (
     asset_types,
     assets,
     audit_logs,
     auth,
+    dashboard,
+    domains,
     inspections,
     metrics,
     permits,
@@ -17,6 +24,7 @@ from app.routers import (
     permitting_parties,
     result_codes,
     roles,
+    saved_searches,
     schedules,
     users,
     work_orders,
@@ -24,10 +32,21 @@ from app.routers import (
 
 docs_enabled = is_docs_enabled()
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    init_db_pool()
+    try:
+        yield
+    finally:
+        close_db_pool()
+
+
 app = FastAPI(
     title="GIS Asset Management API",
-    version="0.5.0",
-    description="FastAPI + PostGIS REST API for municipal GIS asset management and permitting.",
+    version="0.6.0",
+    description="FastAPI + PostGIS REST API for municipal GIS asset management, operations, and permitting.",
+    lifespan=lifespan,
     docs_url="/docs" if docs_enabled else None,
     redoc_url="/redoc" if docs_enabled else None,
     openapi_url="/openapi.json" if docs_enabled else None,
@@ -42,6 +61,9 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(domains.router)
+app.include_router(saved_searches.router)
+app.include_router(dashboard.router)
 app.include_router(asset_types.router)
 app.include_router(assets.router)
 app.include_router(inspections.router)
@@ -94,22 +116,23 @@ def database_health_check() -> JSONResponse:
         )
 
     try:
-        with psycopg.connect(database_url, connect_timeout=5) as conn:
+        pool = get_db_pool()
+        with pool.connection() as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT 1;")
                 cur.fetchone()
 
                 postgis_version: str | None = None
                 for query in (
-                    "SELECT extensions.PostGIS_Version();",
-                    "SELECT gis.PostGIS_Version();",
-                    "SELECT PostGIS_Version();",
+                    "SELECT extensions.PostGIS_Version() AS v;",
+                    "SELECT gis.PostGIS_Version() AS v;",
+                    "SELECT PostGIS_Version() AS v;",
                 ):
                     try:
                         cur.execute(query)
                         row = cur.fetchone()
                         if row:
-                            postgis_version = str(row[0])
+                            postgis_version = str(row["v"])
                             break
                     except psycopg.Error:
                         conn.rollback()
@@ -122,7 +145,7 @@ def database_health_check() -> JSONResponse:
                 "postgis_version": postgis_version,
             },
         )
-    except psycopg.Error as exc:
+    except (psycopg.Error, PoolTimeout) as exc:
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={

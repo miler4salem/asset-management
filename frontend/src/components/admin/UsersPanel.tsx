@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
+  Building2,
   Pencil,
   Plus,
   Search,
@@ -10,15 +11,22 @@ import {
   X,
 } from "lucide-react";
 import type { Role, User, UserInput } from "../../types/admin";
+import type { Domain } from "../../types/dashboard";
 
 interface UsersPanelProps {
   users: User[];
   roles: Role[];
+  domains: Domain[];
   loading: boolean;
   currentUserId: string;
   onCreateUser: (input: UserInput) => Promise<void>;
   onUpdateUser: (id: string, input: UserInput) => Promise<void>;
   onAssignRoles: (userId: string, roleIds: string[]) => Promise<void>;
+  onAssignDomains: (
+    userId: string,
+    domainIds: string[],
+    defaultDomainId: string | null,
+  ) => Promise<void>;
   onDeleteUser: (id: string) => Promise<void>;
   onNotify: (kind: "success" | "error", text: string) => void;
 }
@@ -26,11 +34,13 @@ interface UsersPanelProps {
 export function UsersPanel({
   users,
   roles,
+  domains,
   loading,
   currentUserId,
   onCreateUser,
   onUpdateUser,
   onAssignRoles,
+  onAssignDomains,
   onDeleteUser,
   onNotify,
 }: UsersPanelProps) {
@@ -44,17 +54,29 @@ export function UsersPanel({
   const [password, setPassword] = useState("");
   const [isActive, setIsActive] = useState(true);
   const [selectedRoleIds, setSelectedRoleIds] = useState<string[]>([]);
+  const [selectedDomainIds, setSelectedDomainIds] = useState<string[]>([]);
+  const [defaultDomainId, setDefaultDomainId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const [assignModalUser, setAssignModalUser] = useState<User | null>(null);
   const [assignRoleIds, setAssignRoleIds] = useState<string[]>([]);
   const [assignError, setAssignError] = useState<string | null>(null);
+  const [domainModalUser, setDomainModalUser] = useState<User | null>(null);
+  const [modalDomainIds, setModalDomainIds] = useState<string[]>([]);
+  const [modalDefaultDomainId, setModalDefaultDomainId] = useState<
+    string | null
+  >(null);
+  const [domainError, setDomainError] = useState<string | null>(null);
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
 
   const roleMap = useMemo(
     () => new Map(roles.map((role) => [role.id, role])),
     [roles],
+  );
+  const domainMap = useMemo(
+    () => new Map(domains.map((d) => [d.id, d])),
+    [domains],
   );
 
   const filteredUsers = useMemo(() => {
@@ -83,13 +105,25 @@ export function UsersPanel({
       setEmail(editingUser.email);
       setIsActive(editingUser.is_active);
       setSelectedRoleIds(editingUser.role_ids);
+      const editingDomains = editingUser.domains ?? [];
+      const userDomainIds = editingDomains.map((d) => d.id);
+      const userDefault =
+        editingUser.default_domain_id ??
+        editingDomains.find((d) => d.is_default)?.id ??
+        userDomainIds[0] ??
+        null;
+      setSelectedDomainIds(userDomainIds);
+      setDefaultDomainId(userDefault);
     } else {
       setFullName("");
       setEmail("");
       setIsActive(true);
       setSelectedRoleIds(roles[0] ? [roles[0].id] : []);
+      const firstDomainId = domains[0]?.id ?? null;
+      setSelectedDomainIds(firstDomainId ? [firstDomainId] : []);
+      setDefaultDomainId(firstDomainId);
     }
-  }, [userModalOpen, editingUser, roles]);
+  }, [userModalOpen, editingUser, roles, domains]);
 
   const toggleRoleSelection = (
     roleId: string,
@@ -100,6 +134,28 @@ export function UsersPanel({
         ? prev.filter((id) => id !== roleId)
         : [...prev, roleId],
     );
+  };
+
+  const toggleDomainSelection = (
+    domainId: string,
+    idsSetter: React.Dispatch<React.SetStateAction<string[]>>,
+    defaultValue: string | null,
+    defaultSetter: React.Dispatch<React.SetStateAction<string | null>>,
+  ) => {
+    idsSetter((prev) => {
+      if (prev.includes(domainId)) {
+        const next = prev.filter((id) => id !== domainId);
+        if (defaultValue === domainId) {
+          defaultSetter(next[0] ?? null);
+        }
+        return next;
+      }
+      const next = [...prev, domainId];
+      if (!defaultValue) {
+        defaultSetter(domainId);
+      }
+      return next;
+    });
   };
 
   const handleSaveUser = async (event: FormEvent) => {
@@ -121,11 +177,17 @@ export function UsersPanel({
 
     setSubmitting(true);
     try {
+      const effectiveDefault =
+        defaultDomainId && selectedDomainIds.includes(defaultDomainId)
+          ? defaultDomainId
+          : (selectedDomainIds[0] ?? null);
       const payload: UserInput = {
         full_name: fullName.trim(),
         email: email.trim().toLowerCase(),
         is_active: isActive,
         role_ids: selectedRoleIds,
+        domain_ids: selectedDomainIds,
+        default_domain_id: effectiveDefault,
         ...(password.trim() ? { password } : {}),
       };
       if (editingUser) {
@@ -147,6 +209,43 @@ export function UsersPanel({
     setAssignError(null);
     setAssignModalUser(user);
     setAssignRoleIds(user.role_ids);
+  };
+
+  const openDomainModal = (user: User) => {
+    setDomainError(null);
+    setDomainModalUser(user);
+    const userDomains = user.domains ?? [];
+    const ids = userDomains.map((d) => d.id);
+    setModalDomainIds(ids);
+    setModalDefaultDomainId(
+      user.default_domain_id ??
+        userDomains.find((d) => d.is_default)?.id ??
+        ids[0] ??
+        null,
+    );
+  };
+
+  const handleSaveDomainAssignment = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!domainModalUser) return;
+    setDomainError(null);
+    setSubmitting(true);
+    try {
+      const effectiveDefault =
+        modalDefaultDomainId && modalDomainIds.includes(modalDefaultDomainId)
+          ? modalDefaultDomainId
+          : (modalDomainIds[0] ?? null);
+      await onAssignDomains(domainModalUser.id, modalDomainIds, effectiveDefault);
+      setDomainModalUser(null);
+    } catch (err) {
+      setDomainError(
+        err instanceof Error
+          ? err.message
+          : "Failed to update department assignments.",
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleSaveRoleAssignment = async (event: FormEvent) => {
@@ -262,6 +361,7 @@ export function UsersPanel({
               <tr className="border-b border-slate-200 text-xs font-semibold tracking-wide text-slate-500 uppercase">
                 <th className="px-6 py-3">User</th>
                 <th className="px-4 py-3">Assigned Roles</th>
+                <th className="px-4 py-3">Departments</th>
                 <th className="px-4 py-3">Status</th>
                 <th className="px-6 py-3 text-right">Actions</th>
               </tr>
@@ -302,6 +402,36 @@ export function UsersPanel({
                     )}
                   </td>
                   <td className="px-4 py-4">
+                    {!user.domains || user.domains.length === 0 ? (
+                      <span className="text-xs text-slate-400">
+                        No departments
+                      </span>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {user.domains.map((ud) => {
+                          const label = domainMap.get(ud.id)?.name ?? ud.name;
+                          return (
+                            <span
+                              key={ud.id}
+                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium ${
+                                ud.is_default
+                                  ? "border-indigo-200 bg-indigo-50 text-indigo-800"
+                                  : "border-slate-200 bg-slate-50 text-slate-700"
+                              }`}
+                            >
+                              {label}
+                              {ud.is_default && (
+                                <span className="text-[10px] font-semibold uppercase opacity-75">
+                                  · Default
+                                </span>
+                              )}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-4 py-4">
                     <span
                       className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${
                         user.is_active
@@ -322,7 +452,17 @@ export function UsersPanel({
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
                       >
                         <ShieldCheck className="h-3.5 w-3.5 text-sky-600" />
-                        Assign Roles
+                        Roles
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openDomainModal(user)}
+                        disabled={isBusy}
+                        title="Assign departments"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                      >
+                        <Building2 className="h-3.5 w-3.5 text-indigo-600" />
+                        Depts
                       </button>
                       <button
                         type="button"
@@ -489,6 +629,68 @@ export function UsersPanel({
                 </div>
               </div>
 
+              <div>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="block text-sm font-medium text-slate-700">
+                    Departments
+                  </span>
+                  {selectedDomainIds.length > 0 && (
+                    <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                      <span>Default:</span>
+                      <select
+                        value={
+                          defaultDomainId &&
+                          selectedDomainIds.includes(defaultDomainId)
+                            ? defaultDomainId
+                            : (selectedDomainIds[0] ?? "")
+                        }
+                        onChange={(e) => setDefaultDomainId(e.target.value || null)}
+                        className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs text-slate-800"
+                      >
+                        {selectedDomainIds.map((id) => {
+                          const dom = domainMap.get(id);
+                          return (
+                            <option key={id} value={id}>
+                              {dom ? dom.name : id}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </label>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 gap-2 rounded-lg border border-slate-200 p-3 sm:grid-cols-2">
+                  {domains.map((domain) => (
+                    <label
+                      key={domain.id}
+                      className="flex cursor-pointer items-start gap-2 rounded-md p-1.5 text-sm hover:bg-slate-50"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedDomainIds.includes(domain.id)}
+                        onChange={() =>
+                          toggleDomainSelection(
+                            domain.id,
+                            setSelectedDomainIds,
+                            defaultDomainId,
+                            setDefaultDomainId,
+                          )
+                        }
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300"
+                      />
+                      <div>
+                        <div className="font-medium text-slate-900">
+                          {domain.name}
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500">
+                          {domain.code}
+                        </div>
+                      </div>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
               <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-700">
                 <input
                   type="checkbox"
@@ -601,6 +803,122 @@ export function UsersPanel({
                   className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
                 >
                   {submitting ? "Updating..." : "Save Role Assignment"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {domainModalUser && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md overflow-hidden rounded-xl bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+              <div>
+                <h3 className="text-lg font-semibold text-slate-900">
+                  Assign Departments
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {domainModalUser.full_name} ({domainModalUser.email})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDomainModalUser(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveDomainAssignment} className="space-y-4 p-6">
+              {domainError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+                  {domainError}
+                </div>
+              )}
+              <div className="space-y-2">
+                {domains.map((domain) => (
+                  <label
+                    key={domain.id}
+                    className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-200 p-3 hover:bg-slate-50"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={modalDomainIds.includes(domain.id)}
+                      onChange={() =>
+                        toggleDomainSelection(
+                          domain.id,
+                          setModalDomainIds,
+                          modalDefaultDomainId,
+                          setModalDefaultDomainId,
+                        )
+                      }
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300"
+                    />
+                    <div className="flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-medium text-slate-900">
+                          {domain.name}
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-500">
+                          {domain.code}
+                        </span>
+                      </div>
+                      {domain.description && (
+                        <p className="mt-0.5 text-xs text-slate-600">
+                          {domain.description}
+                        </p>
+                      )}
+                    </div>
+                  </label>
+                ))}
+              </div>
+              {modalDomainIds.length > 0 && (
+                <label className="block text-sm">
+                  <span className="mb-1 block font-medium text-slate-700">
+                    Default Department
+                  </span>
+                  <select
+                    value={
+                      modalDefaultDomainId &&
+                      modalDomainIds.includes(modalDefaultDomainId)
+                        ? modalDefaultDomainId
+                        : (modalDomainIds[0] ?? "")
+                    }
+                    onChange={(e) =>
+                      setModalDefaultDomainId(e.target.value || null)
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                  >
+                    {modalDomainIds.map((id) => {
+                      const dom = domainMap.get(id);
+                      return (
+                        <option key={id} value={id}>
+                          {dom ? `${dom.name} (${dom.code})` : id}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+              )}
+              <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setDomainModalUser(null)}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {submitting ? "Updating..." : "Save Departments"}
                 </button>
               </div>
             </form>

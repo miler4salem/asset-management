@@ -199,8 +199,9 @@ def create_person(
             ),
         )
         inserted = cur.fetchone()
+    result = _fetch_person_by_id(conn, inserted["id"])
     conn.commit()
-    return _fetch_person_by_id(conn, inserted["id"])
+    return result
 
 
 @router.patch("/people/{person_id}", response_model=PersonOut)
@@ -250,8 +251,9 @@ def update_person(
             f"UPDATE permitting.people SET {', '.join(assignments)} WHERE id = %s;",
             [*params, person_id],
         )
+    result = _fetch_person_by_id(conn, person_id)
     conn.commit()
-    return _fetch_person_by_id(conn, person_id)
+    return result
 
 
 @router.delete("/people/{person_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -340,6 +342,7 @@ def create_license(
                 ),
             )
             inserted = cur.fetchone()
+        result = _fetch_license_by_id(conn, inserted["id"])
         conn.commit()
     except psycopg.errors.UniqueViolation as exc:
         conn.rollback()
@@ -347,7 +350,7 @@ def create_license(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"License number '{payload.license_number}' already exists",
         ) from exc
-    return _fetch_license_by_id(conn, inserted["id"])
+    return result
 
 
 @router.patch("/licenses/{license_id}", response_model=LicenseOut)
@@ -384,6 +387,7 @@ def update_license(
                 f"UPDATE permitting.licenses SET {', '.join(assignments)} WHERE id = %s;",
                 [*params, license_id],
             )
+        result = _fetch_license_by_id(conn, license_id)
         conn.commit()
     except psycopg.errors.UniqueViolation as exc:
         conn.rollback()
@@ -391,7 +395,7 @@ def update_license(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"License number '{payload.license_number}' already exists",
         ) from exc
-    return _fetch_license_by_id(conn, license_id)
+    return result
 
 
 @router.delete("/licenses/{license_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -483,6 +487,7 @@ def create_person_license(
                 ),
             )
             inserted = cur.fetchone()
+        result = _fetch_person_license_by_id(conn, inserted["id"])
         conn.commit()
     except psycopg.errors.UniqueViolation as exc:
         conn.rollback()
@@ -496,7 +501,7 @@ def create_person_license(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="End date cannot be earlier than effective date",
         ) from exc
-    return _fetch_person_license_by_id(conn, inserted["id"])
+    return result
 
 
 @router.patch("/person-licenses/{link_id}", response_model=PersonLicenseOut)
@@ -526,6 +531,7 @@ def update_person_license(
                 f"UPDATE permitting.person_licenses SET {', '.join(assignments)} WHERE id = %s;",
                 [*params, link_id],
             )
+        result = _fetch_person_license_by_id(conn, link_id)
         conn.commit()
     except (psycopg.errors.UniqueViolation, psycopg.errors.CheckViolation) as exc:
         conn.rollback()
@@ -533,7 +539,7 @@ def update_person_license(
             status_code=status.HTTP_409_CONFLICT,
             detail="Invalid role/date combination for person-license link",
         ) from exc
-    return _fetch_person_license_by_id(conn, link_id)
+    return result
 
 
 @router.delete("/person-licenses/{link_id}", status_code=status.HTTP_204_NO_CONTENT)

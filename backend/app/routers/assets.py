@@ -16,6 +16,7 @@ from app.schemas import (
     AssetCreate,
     AssetDetailOut,
     AssetListOut,
+    AssetLookupOut,
     AssetStatusLiteral,
     AssetSummaryOut,
     AssetTypeOut,
@@ -30,17 +31,18 @@ _ASSET_COUNTS_JOIN = """
     FROM gis.assets AS a
     JOIN gis.asset_types AS at
         ON at.id = a.asset_type_id
-    LEFT JOIN LATERAL (
-        SELECT COUNT(*)::int AS inspection_count
-        FROM public.inspections AS i
-        WHERE i.asset_id = a.id
-    ) AS ic ON true
-    LEFT JOIN LATERAL (
-        SELECT COUNT(*)::int AS open_work_order_count
-        FROM public.work_orders AS wo
-        WHERE wo.asset_id = a.id
-          AND wo.status IN ('open', 'in_progress')
-    ) AS woc ON true
+    LEFT JOIN (
+        SELECT asset_id, COUNT(*)::int AS inspection_count
+        FROM public.inspections
+        GROUP BY asset_id
+    ) AS ic ON ic.asset_id = a.id
+    LEFT JOIN (
+        SELECT asset_id, COUNT(*)::int AS open_work_order_count
+        FROM public.work_orders
+        WHERE asset_id IS NOT NULL
+          AND status IN ('open', 'in_progress')
+        GROUP BY asset_id
+    ) AS woc ON woc.asset_id = a.id
 """
 
 
@@ -321,28 +323,61 @@ def _fetch_asset_detail(
 
 def _generate_next_asset_tag(
     cur: psycopg.Cursor[Any],
-    asset_type_id: UUID,
+    _asset_type_id: UUID,
     type_code: str,
 ) -> str:
-    """Generate a unique `<PREFIX>-<NNN>` tag when the caller omits `asset_tag`."""
+    """Generate a unique `<PREFIX>-<NNNN>` tag backed by `gis.asset_tag_seq`."""
     alnum = re.sub(r"[^A-Z0-9]", "", type_code.upper()) or "AST"
     prefix = alnum[:4]
-    cur.execute(
-        "SELECT COUNT(*)::int AS cnt FROM gis.assets WHERE asset_type_id = %s;",
-        (asset_type_id,),
-    )
-    row = cur.fetchone()
-    seq = (int(row["cnt"]) if row else 0) + 1
-
     while True:
-        candidate = f"{prefix}-{seq:03d}"
+        cur.execute("SELECT nextval('gis.asset_tag_seq')::bigint AS seq;")
+        row = cur.fetchone()
+        seq = int(row["seq"]) if row else 1
+        candidate = f"{prefix}-{seq:04d}"
         cur.execute(
             "SELECT 1 FROM gis.assets WHERE asset_tag = %s;",
             (candidate,),
         )
         if cur.fetchone() is None:
             return candidate
-        seq += 1
+
+
+@router.get("/lookup", response_model=list[AssetLookupOut])
+def lookup_assets(
+    search: str | None = Query(None, max_length=120),
+    limit: int = Query(250, ge=1, le=500),
+    _current_user: CurrentUser = Depends(get_current_user),
+    conn: psycopg.Connection = Depends(get_db),
+) -> list[AssetLookupOut]:
+    """Return lightweight asset ID/tag/name pairs for dropdowns and pickers."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if search and search.strip():
+        pat = f"%{search.strip()}%"
+        clauses.append("(a.asset_tag ILIKE %s OR a.name ILIKE %s)")
+        params.extend([pat, pat])
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with conn.cursor() as cur:
+        cur.execute(
+            f"""
+            SELECT
+                a.id,
+                a.asset_tag,
+                a.name,
+                at.code AS asset_type_code,
+                at.label AS asset_type_label
+            FROM gis.assets AS a
+            JOIN gis.asset_types AS at
+                ON at.id = a.asset_type_id
+            {where_sql}
+            ORDER BY a.asset_tag ASC
+            LIMIT %s;
+            """,
+            [*params, limit],
+        )
+        rows = cur.fetchall()
+    return [AssetLookupOut.model_validate(row) for row in rows]
 
 
 @router.get("/geojson")
@@ -707,6 +742,7 @@ def create_asset(
                 ),
             )
             inserted = cur.fetchone()
+        result = _fetch_asset_detail(conn, inserted["id"])
         conn.commit()
     except HTTPException:
         conn.rollback()
@@ -718,7 +754,7 @@ def create_asset(
             detail=f"Asset tag '{tag}' already exists",
         ) from exc
 
-    return _fetch_asset_detail(conn, inserted["id"])
+    return result
 
 
 @router.get("/{asset_id}", response_model=AssetDetailOut)
@@ -813,6 +849,7 @@ def update_asset(
                 f"UPDATE gis.assets SET {', '.join(assignments)} WHERE id = %s;",
                 [*params, asset_id],
             )
+        result = _fetch_asset_detail(conn, asset_id)
         conn.commit()
     except psycopg.errors.UniqueViolation as exc:
         conn.rollback()
@@ -821,7 +858,7 @@ def update_asset(
             detail=f"Asset tag '{cleaned_tag or payload.asset_tag}' already exists",
         ) from exc
 
-    return _fetch_asset_detail(conn, asset_id)
+    return result
 
 
 @router.delete("/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)

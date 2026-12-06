@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, History, RotateCcw, Search } from "lucide-react";
 import { fetchAuditLogs } from "../../api/permitting";
+import { useAuthDomain } from "../../contexts/AuthDomainContext";
 import type { AuditAction, AuditLogEntry } from "../../types/permitting";
 import { formatDateTime } from "../../utils/format";
 
@@ -15,11 +16,13 @@ const ACTION_BADGE: Record<AuditAction, string> = {
 };
 
 export function AuditLogPanel({ onNotify }: AuditLogPanelProps) {
+  const { activeDomainId, activeDomain } = useAuthDomain();
   const [entries, setEntries] = useState<AuditLogEntry[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [schemaFilter, setSchemaFilter] = useState("");
   const [actionFilter, setActionFilter] = useState<AuditAction | "">("");
+  const [currentDomainOnly, setCurrentDomainOnly] = useState(false);
   const [search, setSearch] = useState("");
   const [expandedId, setExpandedId] = useState<number | null>(null);
 
@@ -30,6 +33,7 @@ export function AuditLogPanel({ onNotify }: AuditLogPanelProps) {
         schema_name: schemaFilter || undefined,
         action: actionFilter || undefined,
         search: search.trim() || undefined,
+        current_domain_only: currentDomainOnly || undefined,
         limit: 100,
       });
       setEntries(res.items);
@@ -44,7 +48,7 @@ export function AuditLogPanel({ onNotify }: AuditLogPanelProps) {
     } finally {
       setLoading(false);
     }
-  }, [schemaFilter, actionFilter, search, onNotify]);
+  }, [schemaFilter, actionFilter, search, currentDomainOnly, activeDomainId, onNotify]);
 
   useEffect(() => {
     void loadLogs();
@@ -109,6 +113,18 @@ export function AuditLogPanel({ onNotify }: AuditLogPanelProps) {
           <option value="UPDATE">UPDATE</option>
           <option value="DELETE">DELETE</option>
         </select>
+        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700">
+          <input
+            type="checkbox"
+            checked={currentDomainOnly}
+            onChange={(e) => setCurrentDomainOnly(e.target.checked)}
+            className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600"
+          />
+          <span>
+            Current department only
+            {activeDomain ? ` (${activeDomain.code})` : ""}
+          </span>
+        </label>
       </div>
 
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
